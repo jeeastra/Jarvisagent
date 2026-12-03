@@ -1,0 +1,6 @@
+{
+  "name": "Jarvis",
+  "description": "Voice-first Hinglish AI personal assistant with glowing 3D orb, untouchable situation-aware floating emoji overlay, teach-by-watching task trainer, phone automation, monitoring, and YouTube/coding tools.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
