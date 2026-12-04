@@ -239,16 +239,25 @@ class DeviceToolsHelper(private val context: Context) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
             ?: return false to "Notification manager unavailable."
         if (!nm.isNotificationPolicyAccessGranted) {
-            return false to "DND badalne ke liye Settings me 'DND Access' allow karo."
+            return false to "जी, मेरे पास 'Do Not Disturb' (DND) access permission नहीं है। कृपया Settings में जाकर allow कर दीजिए।"
         }
         return try {
             nm.setInterruptionFilter(
                 if (enable) android.app.NotificationManager.INTERRUPTION_FILTER_PRIORITY
                 else android.app.NotificationManager.INTERRUPTION_FILTER_ALL
             )
-            true to if (enable) "डू नॉट डिस्टर्ब ऑन कर दिया।" else "डू नॉट डिस्टर्ब बंद कर दिया।"
+            true to if (enable) "जी, डू नॉट डिस्टर्ब ऑन कर दिया है।" else "जी, डू नॉट डिस्टर्ब बंद कर दिया है।"
         } catch (e: Exception) {
             false to "DND error: ${e.message}"
         }
+    }
+
+    fun hasNotificationPolicyAccess(): Boolean {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+        return nm?.isNotificationPolicyAccessGranted == true
+    }
+
+    fun hasWriteSettingsAccess(): Boolean {
+        return android.provider.Settings.System.canWrite(context)
     }
 }

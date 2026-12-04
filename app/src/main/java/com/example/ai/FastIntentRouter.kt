@@ -169,33 +169,51 @@ class FastIntentRouter(
         // 7. Torch / Flashlight / Brightness / Rotation / DND
         if (lower.containsAny("torch on", "torch jalao", "flashlight on", "light jalao")) {
             setTorch(true)
-            return FastIntentResult.Handled("Torch ऑन कर दी।", SituationMood.SUCCESS)
+            return FastIntentResult.Handled("जी, टॉर्च ऑन कर दी है।", SituationMood.SUCCESS)
         }
         if (lower.containsAny("torch off", "torch band", "flashlight off", "light band")) {
             setTorch(false)
-            return FastIntentResult.Handled("Torch बंद कर दी।", SituationMood.SUCCESS)
+            return FastIntentResult.Handled("जी, टॉर्च बंद कर दी है।", SituationMood.SUCCESS)
         }
         if (lower.containsAny("brightness badhao", "brightness zyada", "screen bright", "brightness up")) {
+            if (!deviceTools.hasWriteSettingsAccess()) {
+                return FastIntentResult.Handled("जी, ब्राइटनेस बदलने के लिए मेरे पास System Write permission नहीं है। कृपया Settings में जाकर allow कर दीजिए।", SituationMood.CAUTION)
+            }
             val (ok, msg) = deviceTools.adjustScreenBrightness(true)
             return FastIntentResult.Handled(msg, if (ok) SituationMood.DESIGN else SituationMood.CAUTION)
         }
         if (lower.containsAny("brightness kam", "brightness ghatao", "brightness down", "dim screen")) {
+            if (!deviceTools.hasWriteSettingsAccess()) {
+                return FastIntentResult.Handled("जी, ब्राइटनेस बदलने के लिए मेरे पास System Write permission नहीं है। कृपया Settings में जाकर allow कर दीजिए।", SituationMood.CAUTION)
+            }
             val (ok, msg) = deviceTools.adjustScreenBrightness(false)
             return FastIntentResult.Handled(msg, if (ok) SituationMood.STEALTH else SituationMood.CAUTION)
         }
         if (lower.containsAny("auto rotate on", "rotation on")) {
+            if (!deviceTools.hasWriteSettingsAccess()) {
+                return FastIntentResult.Handled("जी, रोटेशन बदलने के लिए Write Settings permission चाहिए।", SituationMood.CAUTION)
+            }
             val (ok, msg) = deviceTools.setAutoRotate(true)
             return FastIntentResult.Handled(msg, if (ok) SituationMood.SETTINGS_GEAR else SituationMood.CAUTION)
         }
         if (lower.containsAny("auto rotate off", "rotation lock", "rotate band")) {
+            if (!deviceTools.hasWriteSettingsAccess()) {
+                return FastIntentResult.Handled("जी, रोटेशन बदलने के लिए Write Settings permission चाहिए।", SituationMood.CAUTION)
+            }
             val (ok, msg) = deviceTools.setAutoRotate(false)
             return FastIntentResult.Handled(msg, if (ok) SituationMood.SETTINGS_GEAR else SituationMood.CAUTION)
         }
         if (lower.containsAny("dnd on", "do not disturb on", "silent mode on")) {
+            if (!deviceTools.hasNotificationPolicyAccess()) {
+                return FastIntentResult.Handled("जी, Do Not Disturb (DND) बदलने के लिए मेरे पास DND Access permission नहीं है। कृपया Settings में allow कर दीजिए।", SituationMood.CAUTION)
+            }
             val (ok, msg) = deviceTools.setDndEnabled(true)
             return FastIntentResult.Handled(msg, if (ok) SituationMood.STEALTH else SituationMood.CAUTION)
         }
         if (lower.containsAny("dnd off", "do not disturb off", "dnd band")) {
+            if (!deviceTools.hasNotificationPolicyAccess()) {
+                return FastIntentResult.Handled("जी, Do Not Disturb (DND) बदलने के लिए मेरे पास DND Access permission नहीं है। कृपया Settings में allow कर दीजिए।", SituationMood.CAUTION)
+            }
             val (ok, msg) = deviceTools.setDndEnabled(false)
             return FastIntentResult.Handled(msg, if (ok) SituationMood.SUCCESS else SituationMood.CAUTION)
         }
