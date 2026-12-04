@@ -50,8 +50,11 @@ import com.example.orb.OrbStateBus
 import com.example.orb.OverlaySettings
 import com.example.orb.SituationMood
 import com.example.service.JarvisService
+import com.example.voice.SpeakerIdentity
 import com.example.voice.VoiceInputManager
 import com.example.voice.VoiceOutputManager
+import com.example.voice.VoicePrintEngine
+import com.example.voice.VoicePrintManager
 import com.example.voice.VoiceTestResult
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -69,6 +72,12 @@ data class PendingRiskConfirmation(
     val message: String,
     val requiresPin: Boolean,
     val deferred: CompletableDeferred<Boolean>
+)
+
+data class PendingGuestApproval(
+    val commandText: String,
+    val similarityPct: Int,
+    val requiresPin: Boolean
 )
 
 class JarvisViewModel(application: Application) : AndroidViewModel(application) {
@@ -92,7 +101,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    val voiceIn = VoiceInputManager(ctx) { utterance ->
+    val voicePrintManager = VoicePrintManager(ctx)
+
+    val voiceIn = VoiceInputManager(
+        context = ctx,
+        onWakeAudioCaptured = { pcm -> handleWakeSpeakerPcm(pcm) }
+    ) { utterance ->
         handleUserInput(utterance)
     }
 
@@ -160,6 +174,21 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _pendingConfirmation = MutableStateFlow<PendingRiskConfirmation?>(null)
     val pendingConfirmation: StateFlow<PendingRiskConfirmation?> = _pendingConfirmation.asStateFlow()
+
+    private val _pendingGuestApproval = MutableStateFlow<PendingGuestApproval?>(null)
+    val pendingGuestApproval: StateFlow<PendingGuestApproval?> = _pendingGuestApproval.asStateFlow()
+
+    private val _voiceEnrollStatus = MutableStateFlow<String?>(null)
+    val voiceEnrollStatus: StateFlow<String?> = _voiceEnrollStatus.asStateFlow()
+
+    private val _voiceEnrollLevel = MutableStateFlow(0f)
+    val voiceEnrollLevel: StateFlow<Float> = _voiceEnrollLevel.asStateFlow()
+
+    private val _isEnrollingVoice = MutableStateFlow(false)
+    val isEnrollingVoice: StateFlow<Boolean> = _isEnrollingVoice.asStateFlow()
+
+    private val _lastVoiceTestResult = MutableStateFlow<String?>(null)
+    val lastVoiceTestResult: StateFlow<String?> = _lastVoiceTestResult.asStateFlow()
 
     private val _sosCountdown = MutableStateFlow<Int?>(null)
     val sosCountdown: StateFlow<Int?> = _sosCountdown.asStateFlow()
@@ -412,6 +441,17 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun handleWakeSpeakerPcm(pcm: ShortArray) {
+        val cfg = config.value
+        val vpJson = secrets.value.ownerVoiceprintJson
+        if (!cfg.speakerGuardEnabled || !cfg.ownerVoiceEnrolled || vpJson.isBlank()) {
+            OrbStateBus.setActiveSpeaker(SpeakerIdentity.OWNER, 1f)
+            return
+        }
+        val res = voicePrintManager.verifyPcm(pcm, vpJson, cfg.ownerVoiceThreshold)
+        OrbStateBus.setActiveSpeaker(res.identity, res.similarity)
+    }
+
     fun handleUserInput(rawText: String) {
         val text = rawText.trim()
         if (text.isBlank()) return
@@ -419,9 +459,39 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             try {
                 configStore.recordInteraction()
+                val cfg = configStore.getConfig()
+                val guardActive = cfg.speakerGuardEnabled && cfg.ownerVoiceEnrolled
+                val currentSpeaker = orbState.value.activeSpeaker
+                val isGuest = guardActive && currentSpeaker == SpeakerIdentity.GUEST
+
                 val userMood = OrbStateBus.resolveSituationMood(text, isUser = true)
-                dao.insertChatMessage(ChatMessageEntity(role = "user", text = text))
-                OrbStateBus.setSituation(userMood, detail = "Processing...")
+                dao.insertChatMessage(
+                    ChatMessageEntity(
+                        role = if (isGuest) "guest" else "user",
+                        text = text
+                    )
+                )
+                OrbStateBus.setSituation(userMood, detail = if (isGuest) "Guest..." else "Processing...")
+
+                // Guest Speaker Guard: refuse unapproved guests & isolate approved guests from Boss powers
+                if (isGuest) {
+                    if (!cfg.guestPermissionGranted) {
+                        val simPct = (orbState.value.lastSpeakerScore * 100f).toInt().coerceIn(0, 100)
+                        val requiresPin = configStore.getSecrets().safetyPin.isNotBlank()
+                        _pendingGuestApproval.value = PendingGuestApproval(
+                            commandText = text,
+                            similarityPct = simPct,
+                            requiresPin = requiresPin
+                        )
+                        val blockMsg = "आपकी आवाज़ Boss से match नहीं हुई। बिना Boss की permission के मैं किसी और की बात नहीं मान सकता — कृपया स्क्रीन पर Boss permission दें।"
+                        OrbStateBus.setSituation(SituationMood.CAUTION, detail = "Boss permission required")
+                        dao.insertChatMessage(ChatMessageEntity(role = "warning", text = blockMsg))
+                        voiceOut.enqueueSentence(blockMsg)
+                        return@launch
+                    }
+                    executeGuestRestrictedCommand(text)
+                    return@launch
+                }
 
                 // Exit conversation phrase handling
                 val lowTrim = text.lowercase().trimEnd('.', '!', '?')
@@ -429,6 +499,16 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     val byeMsg = "ठीक है, जब ज़रूरत हो तब सैम बोलना।"
                     dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = byeMsg))
                     voiceOut.enqueueSentence(byeMsg)
+                    return@launch
+                }
+
+                // Boss voice controls for Guest Permission
+                if (lowTrim.containsAny("guest permission band", "guest revoke", "guest band", "kisi aur ki baat mat mano", "guest lock")) {
+                    revokeGuestPermission()
+                    return@launch
+                }
+                if (lowTrim.containsAny("allow guest", "guest allow", "guest permission de", "guest ki baat maano", "kisi aur ki baat mano")) {
+                    grantGuestPermissionManual()
                     return@launch
                 }
 
@@ -1176,6 +1256,284 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun previewMood(mood: SituationMood) {
         OrbStateBus.setSituation(mood, detail = mood.name)
+    }
+
+    private suspend fun executeGuestRestrictedCommand(text: String) {
+        val lower = text.lowercase().trimEnd('.', '!', '?')
+
+        if (lower in setOf("stop", "bye", "ok bye", "okay bye", "goodbye", "band ho ja", "band karo", "chup ho ja", "bas karo")) {
+            val byeMsg = "जी ठीक है, ज़रूरत हो तो सैम बोलिएगा।"
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = byeMsg))
+            voiceOut.enqueueSentence(byeMsg)
+            return
+        }
+
+        if (FastIntentRouter.isQuickGreeting(text)) {
+            val greetMsg = "नमस्ते जी! बताइए, मैं आपकी क्या मदद कर सकता हूँ?"
+            OrbStateBus.setSituation(SituationMood.HAPPY, detail = "Guest Greeting")
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = greetMsg))
+            voiceOut.enqueueSentence(greetMsg)
+            return
+        }
+
+        // Block private Boss data, device automation, calls/SMS, SOS, GitHub/Settings/Limits/Language changes
+        val isRestrictedOwnerAction = lower.containsAny(
+            "sos", "bachao", "emergency", "call ", "dial", "phone lagao",
+            "message", "whatsapp", "sms", "bhejo", "send ", "reminder", "to-do", "todo",
+            "diary", "memory", "bhool jao", "forget", "expense", "kharcha", "usage report",
+            "screen time", "morning brief", "notification", "train mode", "seekh liya",
+            "settings", "limit", "quiet hours", "wake word", "orb ", "overlay", "wallpaper",
+            "shortcut", "youtube login", "youtube report", "youtube playlist", "youtube comment",
+            "insta stats", "meta stats", "meta report", "github", "commit", "revert",
+            "open ", "kholo", "chalao", "tap ", "scroll ", "click ", "dnd", "brightness",
+            "auto rotate", "alarm ", "torch", "flashlight", "local bhasha", "style reset",
+            "bolne ka style", "allow guest", "guest permission", "guest lock"
+        )
+        if (isRestrictedOwnerAction) {
+            val lockedMsg = "माफ़ कीजिए जी, यह personal data और phone control सिर्फ़ Boss के लिए locked है। मैं आपके लिए सामान्य सवाल, मौसम, ख़बरें, समय या music में मदद कर सकता हूँ।"
+            OrbStateBus.setSituation(SituationMood.CAUTION, detail = "Boss Only Action")
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = lockedMsg))
+            voiceOut.enqueueSentence(lockedMsg)
+            return
+        }
+
+        // Safe time / date / timer / music / camera / video coaching
+        if (lower.containsAny("kitne baje", "time kya", "samay kya", "what time")) {
+            val sdf = java.text.SimpleDateFormat("h:mm a", java.util.Locale.US)
+            val msg = "जी, अभी ${sdf.format(java.util.Date())} हुए हैं।"
+            OrbStateBus.setSituation(SituationMood.ALARM_TIMER, detail = "Time")
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
+            voiceOut.enqueueSentence(msg)
+            return
+        }
+        if (lower.containsAny("kaun sa din", "aaj date", "tarikh", "what day", "today's date")) {
+            val sdf = java.text.SimpleDateFormat("EEEE, d MMMM yyyy", java.util.Locale.US)
+            val msg = "जी, आज ${sdf.format(java.util.Date())} है।"
+            OrbStateBus.setSituation(SituationMood.ALARM_TIMER, detail = "Date")
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
+            voiceOut.enqueueSentence(msg)
+            return
+        }
+        if (lower.containsAny("pause music", "gaana roko", "music band", "play music", "next song", "agla gaana", "volume badhao", "volume kam")) {
+            val fast = fastRouter.tryHandle(text)
+            if (fast is FastIntentResult.Handled) {
+                val politeReply = "जी, ${fast.spokenReply}"
+                OrbStateBus.setSituation(fast.mood, detail = "Guest Media")
+                dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = politeReply))
+                voiceOut.enqueueSentence(politeReply)
+                return
+            }
+        }
+        if (lower.containsAny("video edit", "video editing", "reel edit", "editing me help", "edit karne me madad")) {
+            OrbStateBus.setSituation(SituationMood.YOUTUBE, detail = "Guest Editing Tips")
+            voiceOut.enqueueSentence("जी, मैं आपको video editing tips बताता हूँ।")
+            val coachPrompt = """
+                You are SAIM speaking to an approved GUEST politely using 'आप' / 'जी' (NEVER say 'Boss', 'भाई', 'यार').
+                Output ONLY clean spoken Hinglish/English advice (NO markdown, NO brackets, NO arrows, NO emojis) for: "$text"
+            """.trimIndent()
+            val reply = AiRouter.cleanAiReplyText(aiRouter.generateCodeOrAnalysis(coachPrompt))
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = reply))
+            voiceOut.enqueueSentence(reply.take(320))
+            return
+        }
+
+        // General isolated Guest AI Chat (zero personal memory, zero screen/owner data)
+        OrbStateBus.setRunState(JarvisRunState.THINKING, "Guest reply...")
+        try {
+            val prefetched = buildPrefetchIfNeeded(lower)
+            val guestCtx = buildString {
+                appendLine("Time: ${java.text.SimpleDateFormat("h:mm a, EEEE", java.util.Locale.getDefault()).format(java.util.Date())}")
+                appendLine("Speaker role: Approved Guest (NOT Boss — address respectfully with जी / आप, never call Boss/भाई/यार)")
+                if (prefetched.isNotBlank()) appendLine("Prefetched data: $prefetched")
+            }
+            val rawReply = aiRouter.streamChatHinglish(
+                dynamicContext = guestCtx,
+                historyText = "",
+                userMessage = text,
+                isGuestSpeaker = true,
+                onSentenceReady = { sentence ->
+                    val clean = AiRouter.cleanAiReplyText(sentence)
+                    if (clean.isNotBlank()) voiceOut.enqueueSentence(clean)
+                }
+            )
+            val sayText = AiRouter.cleanAiReplyText(rawReply).ifBlank { rawReply.trim() }
+            OrbStateBus.setSituation(OrbStateBus.resolveSituationMood(sayText), detail = sayText.take(40))
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = sayText))
+        } catch (e: Exception) {
+            OrbStateBus.setRunState(JarvisRunState.ERROR, e.message ?: "AI error")
+            val errMsg = "माफ़ कीजिए जी, अभी उत्तर लाने में समस्या आ रही है।"
+            dao.insertChatMessage(ChatMessageEntity(role = "warning", text = errMsg))
+        }
+    }
+
+    fun resolveGuestApproval(approved: Boolean, enteredPin: String = "") {
+        val pending = _pendingGuestApproval.value ?: return
+        if (approved && pending.requiresPin && enteredPin != configStore.getSecrets().safetyPin) {
+            return
+        }
+        _pendingGuestApproval.value = null
+        viewModelScope.launch {
+            if (!approved) {
+                val msg = "Guest permission deny कर दी गई है।"
+                OrbStateBus.setSituation(SituationMood.STEALTH, detail = "Guest Denied")
+                dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
+                voiceOut.enqueueSentence(msg)
+                return@launch
+            }
+            configStore.updateConfig { it.copy(guestPermissionGranted = true) }
+            OrbStateBus.setActiveSpeaker(SpeakerIdentity.GUEST, pending.similarityPct / 100f)
+            val msg = "Boss ने permission दे दी है। अब मैं आपकी safe मदद कर सकता हूँ।"
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
+            voiceOut.enqueueSentence(msg)
+            executeGuestRestrictedCommand(pending.commandText)
+        }
+    }
+
+    fun revokeGuestPermission() {
+        _pendingGuestApproval.value = null
+        viewModelScope.launch {
+            configStore.updateConfig { it.copy(guestPermissionGranted = false) }
+            OrbStateBus.setActiveSpeaker(SpeakerIdentity.OWNER, 1f)
+            OrbStateBus.setSituation(SituationMood.STEALTH, detail = "Guest Permission Revoked")
+            val msg = "Guest permission बंद कर दी गई है। अब बिना आपकी इजाज़त किसी और की बात नहीं मानूँगा।"
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
+            voiceOut.enqueueSentence(msg)
+        }
+    }
+
+    fun grantGuestPermissionManual() {
+        viewModelScope.launch {
+            configStore.updateConfig { it.copy(guestPermissionGranted = true) }
+            OrbStateBus.setSituation(SituationMood.HAPPY, detail = "Guest Allowed (Limited)")
+            val msg = "ठीक है Boss, अब guest permission चालू है — पर उनके लिए आपका personal data और phone control lock रहेगा।"
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
+            voiceOut.enqueueSentence(msg)
+        }
+    }
+
+    fun setSpeakerGuardEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            configStore.updateConfig { it.copy(speakerGuardEnabled = enabled) }
+            if (!enabled) {
+                OrbStateBus.setActiveSpeaker(SpeakerIdentity.OWNER, 1f)
+            }
+        }
+    }
+
+    fun setOwnerVoiceThreshold(threshold: Float) {
+        viewModelScope.launch {
+            configStore.updateConfig { it.copy(ownerVoiceThreshold = threshold.coerceIn(0.60f, 0.92f)) }
+        }
+    }
+
+    fun enrollOwnerVoice3Samples() {
+        if (_isEnrollingVoice.value) return
+        if (!hasMicPermission()) {
+            _voiceEnrollStatus.value = "Microphone permission allow karo pehle!"
+            return
+        }
+        viewModelScope.launch {
+            _isEnrollingVoice.value = true
+            _lastVoiceTestResult.value = null
+            voiceOut.stopSpeaking()
+            voiceIn.suspendMicForEnrollment()
+            try {
+                val prompts = listOf(
+                    "Sample 1/3: Bolo 'Saim, main tumhara Boss hoon'",
+                    "Sample 2/3: Bolo 'Saim, aaj ka mausam kaisa hai?'",
+                    "Sample 3/3: Bolo 'Saim, mera phone unlock karo'"
+                )
+                val embeddings = mutableListOf<FloatArray>()
+                for ((idx, prompt) in prompts.withIndex()) {
+                    _voiceEnrollStatus.value = prompt
+                    val pcm = voicePrintManager.recordVoiceSample(durationMs = 2400L) { level ->
+                        _voiceEnrollLevel.value = level
+                    }
+                    val extracted = VoicePrintEngine.extractEmbedding(pcm)
+                    if (extracted != null) {
+                        embeddings.add(extracted.embedding)
+                        _voiceEnrollStatus.value = "Sample ${idx + 1}/3 captured (${extracted.voicedFrames} frames)"
+                    } else {
+                        _voiceEnrollStatus.value = "Sample ${idx + 1}/3 thoda tez aur saaf bolo..."
+                    }
+                    delay(500L)
+                }
+
+                val averaged = if (embeddings.size >= 2) VoicePrintEngine.averageEmbeddings(embeddings) else null
+                if (averaged != null) {
+                    val json = VoicePrintEngine.encodeEmbedding(averaged)
+                    updateSecrets { it.copy(ownerVoiceprintJson = json) }
+                    configStore.updateConfig {
+                        it.copy(
+                            ownerVoiceEnrolled = true,
+                            speakerGuardEnabled = true
+                        )
+                    }
+                    OrbStateBus.setActiveSpeaker(SpeakerIdentity.OWNER, 1f)
+                    _voiceEnrollStatus.value = "Boss voiceprint saved (${embeddings.size}/3 samples)! Guard ON."
+                } else {
+                    _voiceEnrollStatus.value = "Voice clara nahi mili — shant jagah par paas se dubara try karo."
+                }
+            } finally {
+                _voiceEnrollLevel.value = 0f
+                _isEnrollingVoice.value = false
+                voiceIn.resumeMicAfterEnrollment()
+            }
+        }
+    }
+
+    fun testSpeakerVoiceLive() {
+        if (_isEnrollingVoice.value) return
+        if (!hasMicPermission()) {
+            _lastVoiceTestResult.value = "Microphone permission chahiye."
+            return
+        }
+        val vpJson = secrets.value.ownerVoiceprintJson
+        if (vpJson.isBlank()) {
+            _lastVoiceTestResult.value = "Pehle Boss voice enroll karo (3 samples)."
+            return
+        }
+        viewModelScope.launch {
+            _isEnrollingVoice.value = true
+            _voiceEnrollStatus.value = "Bol kar check karo (2.4 sec)..."
+            voiceOut.stopSpeaking()
+            voiceIn.suspendMicForEnrollment()
+            try {
+                val pcm = voicePrintManager.recordVoiceSample(durationMs = 2400L) { level ->
+                    _voiceEnrollLevel.value = level
+                }
+                val threshold = config.value.ownerVoiceThreshold
+                val res = voicePrintManager.verifyPcm(pcm, vpJson, threshold)
+                OrbStateBus.setActiveSpeaker(res.identity, res.similarity)
+                val pct = (res.similarity * 100f).toInt().coerceIn(0, 100)
+                val needPct = (threshold * 100f).toInt()
+                _lastVoiceTestResult.value = if (res.identity == SpeakerIdentity.OWNER) {
+                    "BOSS MATCH ($pct% >= $needPct%, ${res.voicedFrames} frames)"
+                } else {
+                    "GUEST / STRANGER ($pct% < $needPct%, ${res.voicedFrames} frames)"
+                }
+                _voiceEnrollStatus.value = null
+            } finally {
+                _voiceEnrollLevel.value = 0f
+                _isEnrollingVoice.value = false
+                voiceIn.resumeMicAfterEnrollment()
+            }
+        }
+    }
+
+    fun clearOwnerVoiceprint() {
+        viewModelScope.launch {
+            updateSecrets { it.copy(ownerVoiceprintJson = "") }
+            configStore.updateConfig {
+                it.copy(
+                    ownerVoiceEnrolled = false,
+                    guestPermissionGranted = false
+                )
+            }
+            OrbStateBus.setActiveSpeaker(SpeakerIdentity.OWNER, 1f)
+            _voiceEnrollStatus.value = "Voiceprint deleted."
+            _lastVoiceTestResult.value = null
+        }
     }
 
     private fun copyToClipboard(text: String) {

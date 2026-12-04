@@ -288,13 +288,20 @@ Strict Output Rules:
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
     }
 
-    fun buildPersonaPrompt(cfg: JarvisRuntimeConfig): String {
+    fun buildPersonaPrompt(cfg: JarvisRuntimeConfig, isGuestSpeaker: Boolean = false): String {
         val preset = SpeakingStylePreset.fromKey(cfg.speakingLanguageStyle)
         return buildString {
             append(STATIC_HINGLISH_PERSONA)
             append("Active language/style (${preset.label}): ${preset.instruction}")
-            if (cfg.customSpeakingPrompt.isNotBlank()) {
+            if (cfg.customSpeakingPrompt.isNotBlank() && !isGuestSpeaker) {
                 append(" User dialect instruction: ${cfg.customSpeakingPrompt}")
+            }
+            if (isGuestSpeaker) {
+                append(
+                    " IMPORTANT SPEAKER RULE (APPROVED GUEST): The current speaker is an approved GUEST, NOT your owner Boss. " +
+                        "Respond politely, helpfully, and respectfully using 'आप' / 'जी' (or polite neutral English), NEVER call them 'Boss', 'भाई', 'यार', 'भिड़ू', or use close-friend slang. " +
+                        "NEVER share any private owner info, personal memory, diary, phone contacts, messages, or device control actions—refer those politely to Boss."
+                )
             }
         }
     }
@@ -303,14 +310,15 @@ Strict Output Rules:
         dynamicContext: String,
         historyText: String,
         userMessage: String,
+        isGuestSpeaker: Boolean = false,
         onSentenceReady: suspend (String) -> Unit
     ): String {
         val cfg = runCatching { configStore.getConfig() }.getOrDefault(JarvisRuntimeConfig())
-        val effectivePersona = buildPersonaPrompt(cfg)
+        val effectivePersona = buildPersonaPrompt(cfg, isGuestSpeaker = isGuestSpeaker)
         val userPayload = buildString {
             if (dynamicContext.isNotBlank()) appendLine("Context: $dynamicContext")
             if (historyText.isNotBlank()) appendLine("Recent conversation:\n$historyText")
-            append("User said: $userMessage")
+            append(if (isGuestSpeaker) "Guest said: $userMessage" else "User said: $userMessage")
         }
         val fullPrompt = "$effectivePersona\n\n$userPayload"
 

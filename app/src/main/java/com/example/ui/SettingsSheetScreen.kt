@@ -43,6 +43,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -350,6 +351,131 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = if (statusOk) JarvisSuccess else JarvisWarning
                     )
+                }
+            }
+
+            // 2b. On-Device Voiceprint & Guest Speaker Guard
+            item {
+                val enrollStatus by viewModel.voiceEnrollStatus.collectAsStateWithLifecycle()
+                val enrollLevel by viewModel.voiceEnrollLevel.collectAsStateWithLifecycle()
+                val isEnrolling by viewModel.isEnrollingVoice.collectAsStateWithLifecycle()
+                val speakerTestResult by viewModel.lastVoiceTestResult.collectAsStateWithLifecycle()
+
+                SettingsCard("VOICEPRINT & SPEAKER GUARD") {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Boss Voice Lock", style = MaterialTheme.typography.bodyMedium, color = JarvisTextPrimary)
+                            Text("Sirf Boss ki awaaz par full access — bina permission guest ko block karega", style = MaterialTheme.typography.bodySmall, color = JarvisTextMuted)
+                        }
+                        Switch(
+                            checked = config.speakerGuardEnabled,
+                            onCheckedChange = { viewModel.setSpeakerGuardEnabled(it) },
+                            modifier = Modifier.testTag("speaker_guard_switch")
+                        )
+                    }
+
+                    Text(
+                        text = if (config.ownerVoiceEnrolled) "Voiceprint Status: Boss voice enrolled & active" else "Voiceprint Status: Not enrolled yet (tap below)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (config.ownerVoiceEnrolled) JarvisSuccess else JarvisWarning
+                    )
+
+                    if (isEnrolling || enrollStatus != null) {
+                        enrollStatus?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        }
+                        if (isEnrolling) {
+                            LinearProgressIndicator(
+                                progress = { enrollLevel.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(8.dp)
+                            )
+                        }
+                    }
+
+                    speakerTestResult?.let { resText ->
+                        Text(
+                            text = resText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (resText.startsWith("BOSS")) JarvisSuccess else JarvisDanger
+                        )
+                    }
+
+                    Button(
+                        onClick = {
+                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                viewModel.enrollOwnerVoice3Samples()
+                            } else {
+                                runtimePermLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                            }
+                        },
+                        enabled = !isEnrolling,
+                        modifier = Modifier.fillMaxWidth().testTag("enroll_voice_button")
+                    ) {
+                        Text(if (config.ownerVoiceEnrolled) "RE-ENROLL MY VOICE (3 SAMPLES)" else "ENROLL MY VOICE (3 SAMPLES)")
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { viewModel.testSpeakerVoiceLive() },
+                            enabled = !isEnrolling && config.ownerVoiceEnrolled,
+                            modifier = Modifier.weight(1f).testTag("test_speaker_button")
+                        ) {
+                            Text("TEST SPEAKER", style = MaterialTheme.typography.labelSmall)
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.clearOwnerVoiceprint() },
+                            enabled = !isEnrolling && config.ownerVoiceEnrolled,
+                            modifier = Modifier.weight(1f).testTag("clear_voiceprint_button")
+                        ) {
+                            Text("CLEAR VOICE", style = MaterialTheme.typography.labelSmall, color = JarvisDanger)
+                        }
+                    }
+
+                    Text(
+                        text = "Voice Match Strictness: ${(config.ownerVoiceThreshold * 100).toInt()}% (higher = stricter)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = JarvisTextMuted
+                    )
+                    Slider(
+                        value = config.ownerVoiceThreshold,
+                        onValueChange = { viewModel.setOwnerVoiceThreshold(it) },
+                        valueRange = 0.65f..0.90f
+                    )
+
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = if (config.guestPermissionGranted) "Guest Mode: ALLOWED (Safe Mode Only)" else "Guest Mode: LOCKED (Ask Boss First)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (config.guestPermissionGranted) JarvisWarning else JarvisSuccess
+                            )
+                            Text("Approved guest ko kabhi Boss ya bhai ki tarah treat nahi karega.", style = MaterialTheme.typography.bodySmall, color = JarvisTextMuted)
+                        }
+                        if (config.guestPermissionGranted) {
+                            Button(
+                                onClick = { viewModel.revokeGuestPermission() },
+                                colors = ButtonDefaults.buttonColors(containerColor = JarvisDanger),
+                                modifier = Modifier.testTag("settings_revoke_guest_button")
+                            ) {
+                                Text("REVOKE", style = MaterialTheme.typography.labelSmall)
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = { viewModel.grantGuestPermissionManual() },
+                                modifier = Modifier.testTag("settings_allow_guest_button")
+                            ) {
+                                Text("ALLOW", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
                 }
             }
 

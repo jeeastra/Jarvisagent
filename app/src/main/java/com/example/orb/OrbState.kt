@@ -164,7 +164,9 @@ data class OrbSnapshot(
     val liveTranscript: String = "",
     val hueDegrees: Float = 0f,
     val showOrbInChat: Boolean = true,
-    val wakeSequenceId: Long = 1L
+    val wakeSequenceId: Long = 1L,
+    val activeSpeaker: com.example.voice.SpeakerIdentity = com.example.voice.SpeakerIdentity.OWNER,
+    val lastSpeakerScore: Float = 1f
 )
 
 object OrbStateBus {
@@ -178,6 +180,10 @@ object OrbStateBus {
     @Volatile
     var latestAudioLevel: Float = 0f
         private set
+
+    fun setActiveSpeaker(identity: com.example.voice.SpeakerIdentity, score: Float = 1f) {
+        _state.update { it.copy(activeSpeaker = identity, lastSpeakerScore = score) }
+    }
 
     fun triggerWakeIntro() {
         val nextSeq = wakeSeqCounter.incrementAndGet()

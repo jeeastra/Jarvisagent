@@ -85,6 +85,7 @@ fun HomeScreen(
     onToggleOverlay: () -> Unit,
     onStartTraining: () -> Unit,
     onStopTraining: () -> Unit,
+    onRevokeGuest: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -135,6 +136,61 @@ fun HomeScreen(
                     leadingIconContentColor = if (config.overlay.enabled) MaterialTheme.colorScheme.primary else JarvisTextMuted
                 )
             )
+        }
+
+        if (config.speakerGuardEnabled && config.ownerVoiceEnrolled) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center
+            ) {
+                when {
+                    config.guestPermissionGranted -> {
+                        AssistChip(
+                            onClick = onRevokeGuest,
+                            modifier = Modifier.testTag("revoke_guest_chip"),
+                            label = {
+                                Text(
+                                    text = "GUEST APPROVED (LIMITED) • TAP TO REVOKE",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            },
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = JarvisWarning.copy(alpha = 0.14f),
+                                labelColor = JarvisWarning
+                            )
+                        )
+                    }
+                    orbState.activeSpeaker == com.example.voice.SpeakerIdentity.GUEST -> {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = JarvisDanger.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, JarvisDanger)
+                        ) {
+                            Text(
+                                text = "VOICE GUARD: GUEST LOCKED (${(orbState.lastSpeakerScore * 100).toInt()}%)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = JarvisDanger,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    else -> {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = JarvisSuccess.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, JarvisSuccess.copy(alpha = 0.55f))
+                        ) {
+                            Text(
+                                text = "VOICE GUARD: BOSS VERIFIED",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = JarvisSuccess,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         // Expressive SAIM Eyes inside rounded-corner black square (identical to overlay)
@@ -386,9 +442,11 @@ fun ChatScreen(
 @Composable
 fun ChatBubbleCard(msg: ChatMessageEntity) {
     val isUser = msg.role == "user"
+    val isGuest = msg.role == "guest"
     val isWarning = msg.role == "warning"
     val borderColor = when {
-        isWarning -> JarvisWarning
+        isWarning -> JarvisDanger
+        isGuest -> JarvisWarning
         isUser -> JarvisOrangeDim.copy(alpha = 0.65f)
         else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
     }
@@ -404,6 +462,7 @@ fun ChatBubbleCard(msg: ChatMessageEntity) {
         ) {
             Text(
                 text = when {
+                    isGuest -> "GUEST"
                     isUser -> "YOU"
                     isWarning -> "ALERT"
                     else -> "SAIM"

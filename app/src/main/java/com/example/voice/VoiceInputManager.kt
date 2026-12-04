@@ -4,7 +4,10 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -24,10 +27,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -35,8 +40,6 @@ import okhttp3.Request
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
-import org.vosk.android.RecognitionListener as VoskListener
-import org.vosk.android.SpeechService
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
@@ -44,6 +47,7 @@ import java.util.zip.ZipInputStream
 
 class VoiceInputManager(
     private val context: Context,
+    private val onWakeAudioCaptured: ((ShortArray) -> Unit)? = null,
     private val onFinalUtterance: (String) -> Unit
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -55,8 +59,8 @@ class VoiceInputManager(
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
+    private val pcmRingBuffer = PcmRingBuffer(capacity = 16000 * 2 + 6400)
     private var voskModel: Model? = null
-    private var voskService: SpeechService? = null
     private var speechRecognizer: SpeechRecognizer? = null
     private var voskStartJob: Job? = null
     private var commandStartJob: Job? = null
@@ -76,6 +80,9 @@ class VoiceInputManager(
 
     @Volatile
     private var isConversationActive = false
+
+    @Volatile
+    private var isSuspendedForVoicePrint = false
 
     @Volatile
     private var silentListenAttempts = 0
@@ -111,12 +118,37 @@ class VoiceInputManager(
         _isListeningEngineRunning.value = true
     }
 
+    suspend fun suspendMicForEnrollment() {
+        isSuspendedForVoicePrint = true
+        commandStartJob?.cancel()
+        partialStabilityJob?.cancel()
+        stopGoogleRecognition()
+        restoreBeepStreams()
+        withContext(Dispatchers.IO) {
+            stopVoskInternal()
+        }
+        delay(200L)
+    }
+
+    fun resumeMicAfterEnrollment() {
+        isSuspendedForVoicePrint = false
+        if (_isListeningEngineRunning.value && !isConversationActive) {
+            val modelDir = File(context.filesDir, "vosk/vosk-model-small-en-us-0.15")
+            if (isValidVoskModelDir(modelDir)) {
+                startVoskWithModel(modelDir, initialDelayMs = 180L)
+            } else {
+                startAlwaysOnWakeWord(wakeWord)
+            }
+        }
+    }
+
     fun startAlwaysOnWakeWord(wake: String) {
         setWakeWord(wake)
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             OrbStateBus.setRunState(JarvisRunState.ERROR, "Mic permission required")
             return
         }
+        isSuspendedForVoicePrint = false
         _isListeningEngineRunning.value = true
         isWakingUp = false
         isConversationActive = false
@@ -126,7 +158,7 @@ class VoiceInputManager(
             startVoskWithModel(modelDir)
         } else {
             downloadVoskModelAsync(File(context.filesDir, "vosk")) { loadedDir ->
-                if (loadedDir != null && _isListeningEngineRunning.value && !isConversationActive) {
+                if (loadedDir != null && _isListeningEngineRunning.value && !isConversationActive && !isSuspendedForVoicePrint) {
                     startVoskWithModel(loadedDir)
                 }
             }
@@ -150,7 +182,6 @@ class VoiceInputManager(
         OrbStateBus.setRunState(JarvisRunState.WAKE, "Sun raha hu...")
 
         commandStartJob?.cancel()
-        voskStartJob?.cancel()
         commandStartJob = scope.launch {
             stopGoogleRecognition()
             withContext(Dispatchers.IO) {
@@ -159,7 +190,7 @@ class VoiceInputManager(
             // Wait 220ms so Android AudioRecord releases hardware cleanly before SpeechRecognizer opens
             delay(220L)
             isWakingUp = false
-            if (isConversationActive) {
+            if (isConversationActive && !isSuspendedForVoicePrint) {
                 startGoogleCommandRecognition(delayBeforeStartMs = 0L)
             }
         }
@@ -175,6 +206,7 @@ class VoiceInputManager(
     }
 
     fun resumeAfterSpeech(followUpSeconds: Int = 25) {
+        if (isSuspendedForVoicePrint) return
         if (isConversationActive) {
             // Reset consecutive silent attempt count whenever a turn finishes and resume continuous listening
             silentListenAttempts = 0
@@ -195,10 +227,10 @@ class VoiceInputManager(
     }
 
     fun ensureResumeIfConversationIdle(isSpeaking: Boolean) {
-        if (isSpeaking) return
+        if (isSpeaking || isSuspendedForVoicePrint) return
         if (isConversationActive && speechRecognizer == null && commandStartJob?.isActive != true) {
             resumeAfterSpeech()
-        } else if (!isConversationActive && _isListeningEngineRunning.value && voskService == null && voskStartJob?.isActive != true) {
+        } else if (!isConversationActive && _isListeningEngineRunning.value && voskStartJob?.isActive != true) {
             resumeAfterSpeech()
         }
     }
@@ -210,6 +242,7 @@ class VoiceInputManager(
         commandStartJob?.cancel()
         stopGoogleRecognition()
         restoreBeepStreams()
+        if (isSuspendedForVoicePrint) return
         if (_isListeningEngineRunning.value) {
             val modelDir = File(context.filesDir, "vosk/vosk-model-small-en-us-0.15")
             if (isValidVoskModelDir(modelDir)) {
@@ -230,7 +263,6 @@ class VoiceInputManager(
         transientErrorRetries = 0
         commandStartJob?.cancel()
         partialStabilityJob?.cancel()
-        voskStartJob?.cancel()
         downloadJob?.cancel()
         stopGoogleRecognition()
         restoreBeepStreams()
@@ -246,12 +278,14 @@ class VoiceInputManager(
             File(dir, "am/final.mdl").exists()
 
     private fun startVoskWithModel(modelDir: File, initialDelayMs: Long = 0L) {
-        voskStartJob?.cancel()
+        val oldJob = voskStartJob
         voskStartJob = scope.launch(Dispatchers.IO) {
+            var recorder: AudioRecord? = null
+            var rec: Recognizer? = null
             try {
+                oldJob?.cancelAndJoin()
                 if (initialDelayMs > 0L) delay(initialDelayMs)
-                stopVoskInternal()
-                if (!_isListeningEngineRunning.value || isConversationActive || isWakingUp) return@launch
+                if (!_isListeningEngineRunning.value || isConversationActive || isWakingUp || isSuspendedForVoicePrint) return@launch
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                     OrbStateBus.setRunState(JarvisRunState.ERROR, "Mic permission required")
                     return@launch
@@ -262,59 +296,68 @@ class VoiceInputManager(
                     voskModel = Model(modelDir.absolutePath)
                 }
 
-                val rec = Recognizer(voskModel, 16000.0f)
-                val service = SpeechService(rec, 16000.0f)
-                voskService = service
+                val sampleRate = 16000
+                val minBufBytes = AudioRecord.getMinBufferSize(
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                ).coerceAtLeast(3200)
+
+                val audioRecord = AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBufBytes * 2
+                )
+                if (audioRecord.state != AudioRecord.STATE_INITIALIZED) {
+                    runCatching { audioRecord.release() }
+                    throw IllegalStateException("AudioRecord busy")
+                }
+                recorder = audioRecord
+                rec = Recognizer(voskModel, sampleRate.toFloat())
+                pcmRingBuffer.clear()
+                audioRecord.startRecording()
                 voskBusyRetries = 0
-                service.startListening(object : VoskListener {
-                    override fun onPartialResult(hypothesis: String?) {
-                        checkWakeHypothesis(hypothesis)
-                    }
-
-                    override fun onResult(hypothesis: String?) {
-                        checkWakeHypothesis(hypothesis)
-                    }
-
-                    override fun onFinalResult(hypothesis: String?) {
-                        checkWakeHypothesis(hypothesis)
-                    }
-
-                    override fun onError(exception: Exception?) {
-                        val msg = exception?.localizedMessage ?: "Mic busy"
-                        if (_isListeningEngineRunning.value && !isWakingUp && !isConversationActive) {
-                            voskBusyRetries++
-                            if (voskBusyRetries > 2) {
-                                OrbStateBus.setRunState(JarvisRunState.ERROR, "Wake mic: $msg")
-                            }
-                            mainHandler.postDelayed({
-                                if (_isListeningEngineRunning.value && !isWakingUp && !isConversationActive) {
-                                    startAlwaysOnWakeWord(wakeWord)
-                                }
-                            }, if (voskBusyRetries <= 2) 500L else 1800L)
-                        }
-                    }
-
-                    override fun onTimeout() {
-                        if (_isListeningEngineRunning.value && !isWakingUp && !isConversationActive) {
-                            startAlwaysOnWakeWord(wakeWord)
-                        }
-                    }
-                })
                 OrbStateBus.setRunState(JarvisRunState.IDLE, "Wake '$wakeWord' ON — bolo '$wakeWord'")
+
+                val chunk = ShortArray((minBufBytes / 2).coerceIn(800, 3200))
+                var chunkCounter = 0
+                while (isActive && _isListeningEngineRunning.value && !isConversationActive && !isWakingUp && !isSuspendedForVoicePrint) {
+                    val read = audioRecord.read(chunk, 0, chunk.size)
+                    if (read > 0) {
+                        pcmRingBuffer.write(chunk, read)
+                        val isEnd = rec.acceptWaveForm(chunk, read)
+                        chunkCounter++
+                        if (isEnd) {
+                            checkWakeHypothesis(rec.result)
+                        } else if (chunkCounter % 2 == 0) {
+                            checkWakeHypothesis(rec.partialResult)
+                        }
+                    } else if (read < 0) {
+                        delay(40L)
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                if (voskBusyRetries < 2 && _isListeningEngineRunning.value && !isConversationActive) {
+                if (!isSuspendedForVoicePrint && voskBusyRetries < 2 && _isListeningEngineRunning.value && !isConversationActive) {
                     voskBusyRetries++
                     delay(450L)
                     startVoskWithModel(modelDir)
-                } else {
-                    OrbStateBus.setRunState(JarvisRunState.ERROR, "Vosk init fail: ${e.message}")
+                } else if (!isSuspendedForVoicePrint && _isListeningEngineRunning.value && !isConversationActive) {
+                    OrbStateBus.setRunState(JarvisRunState.ERROR, "Wake mic: ${e.message ?: "Busy"}")
                 }
+            } finally {
+                runCatching { recorder?.stop() }
+                runCatching { recorder?.release() }
+                runCatching { rec?.close() }
             }
         }
     }
 
     private fun checkWakeHypothesis(jsonStr: String?) {
-        if (jsonStr.isNullOrBlank() || isWakingUp || isConversationActive || !_isListeningEngineRunning.value) return
+        if (jsonStr.isNullOrBlank() || isWakingUp || isConversationActive || !_isListeningEngineRunning.value || isSuspendedForVoicePrint) return
         val now = SystemClock.elapsedRealtime()
         if (now - lastWakeTriggerMs < 1800L) return
 
@@ -326,7 +369,9 @@ class VoiceInputManager(
         if (matchesWakeWord(text, wakeWord)) {
             isWakingUp = true
             lastWakeTriggerMs = now
+            val wakePcm = pcmRingBuffer.snapshotLast(16000 * 2)
             mainHandler.post {
+                onWakeAudioCaptured?.invoke(wakePcm)
                 if (!JarvisService.isRunning) {
                     runCatching { JarvisService.start(context) }
                 }
@@ -335,12 +380,11 @@ class VoiceInputManager(
         }
     }
 
-    private fun stopVoskInternal() {
-        val srv = voskService
-        voskService = null
+    private suspend fun stopVoskInternal() {
+        val job = voskStartJob
+        voskStartJob = null
         try {
-            srv?.stop()
-            srv?.shutdown()
+            job?.cancelAndJoin()
         } catch (_: Exception) {
         }
     }

@@ -58,7 +58,11 @@ data class JarvisRuntimeConfig(
     val activeAgentModel: String = "gemini-3.5-flash-lite (Firebase AI)",
     val speakingLanguageStyle: String = "HINGLISH_NATURAL",
     val customSpeakingPrompt: String = "",
-    val lastError: String = ""
+    val lastError: String = "",
+    val speakerGuardEnabled: Boolean = true,
+    val ownerVoiceEnrolled: Boolean = false,
+    val ownerVoiceThreshold: Float = 0.78f,
+    val guestPermissionGranted: Boolean = false
 )
 
 data class JarvisSecrets(
@@ -73,7 +77,8 @@ data class JarvisSecrets(
     val youtubeRefreshToken: String = "",
     val metaAccessToken: String = "",
     val metaAccountId: String = "",
-    val safetyPin: String = ""
+    val safetyPin: String = "",
+    val ownerVoiceprintJson: String = ""
 )
 
 class JarvisConfigStore(context: Context) {
@@ -128,6 +133,10 @@ class JarvisConfigStore(context: Context) {
         val LAST_CRASH = stringPreferencesKey("last_crash")
         val LAST_INTERACTION_MS = longPreferencesKey("last_interaction_ms")
         val MIGRATED_SAIM_V1 = booleanPreferencesKey("migrated_saim_v1")
+        val SPEAKER_GUARD_ENABLED = booleanPreferencesKey("speaker_guard_enabled")
+        val OWNER_VOICE_ENROLLED = booleanPreferencesKey("owner_voice_enrolled")
+        val OWNER_VOICE_THRESHOLD = floatPreferencesKey("owner_voice_threshold")
+        val GUEST_PERMISSION_GRANTED = booleanPreferencesKey("guest_permission_granted")
     }
 
     val configFlow: Flow<JarvisRuntimeConfig> = appContext.jarvisDataStore.data
@@ -183,7 +192,11 @@ class JarvisConfigStore(context: Context) {
             activeAgentModel = p[Keys.MODEL_AGENT] ?: "gemini-3.5-flash-lite (Firebase AI)",
             speakingLanguageStyle = p[Keys.SPEAKING_STYLE] ?: "HINGLISH_NATURAL",
             customSpeakingPrompt = p[Keys.CUSTOM_SPEAKING_PROMPT] ?: "",
-            lastError = p[Keys.LAST_ERROR] ?: ""
+            lastError = p[Keys.LAST_ERROR] ?: "",
+            speakerGuardEnabled = p[Keys.SPEAKER_GUARD_ENABLED] ?: true,
+            ownerVoiceEnrolled = p[Keys.OWNER_VOICE_ENROLLED] ?: false,
+            ownerVoiceThreshold = p[Keys.OWNER_VOICE_THRESHOLD] ?: 0.78f,
+            guestPermissionGranted = p[Keys.GUEST_PERMISSION_GRANTED] ?: false
         )
     }
 
@@ -237,6 +250,10 @@ class JarvisConfigStore(context: Context) {
             p[Keys.SPEAKING_STYLE] = updated.speakingLanguageStyle
             p[Keys.CUSTOM_SPEAKING_PROMPT] = updated.customSpeakingPrompt
             p[Keys.LAST_ERROR] = updated.lastError
+            p[Keys.SPEAKER_GUARD_ENABLED] = updated.speakerGuardEnabled
+            p[Keys.OWNER_VOICE_ENROLLED] = updated.ownerVoiceEnrolled
+            p[Keys.OWNER_VOICE_THRESHOLD] = updated.ownerVoiceThreshold
+            p[Keys.GUEST_PERMISSION_GRANTED] = updated.guestPermissionGranted
         }
         syncFilesDirJson(updated)
     }
@@ -253,7 +270,8 @@ class JarvisConfigStore(context: Context) {
         youtubeRefreshToken = privatePrefs.getString("yt_refresh_token", "") ?: "",
         metaAccessToken = privatePrefs.getString("meta_token", "") ?: "",
         metaAccountId = privatePrefs.getString("meta_account_id", "") ?: "",
-        safetyPin = privatePrefs.getString("safety_pin", "") ?: ""
+        safetyPin = privatePrefs.getString("safety_pin", "") ?: "",
+        ownerVoiceprintJson = privatePrefs.getString("owner_voiceprint", "") ?: ""
     )
 
     fun saveSecrets(secrets: JarvisSecrets) {
@@ -270,6 +288,7 @@ class JarvisConfigStore(context: Context) {
             .putString("meta_token", secrets.metaAccessToken.trim())
             .putString("meta_account_id", secrets.metaAccountId.trim())
             .putString("safety_pin", secrets.safetyPin.trim())
+            .putString("owner_voiceprint", secrets.ownerVoiceprintJson)
             .apply()
     }
 

@@ -200,4 +200,43 @@ class JarvisCoreUnitTest {
         OrbStateBus.setRunState(com.example.orb.JarvisRunState.WAKE)
         assertTrue(OrbStateBus.state.value.wakeSequenceId > initialSeq)
     }
+
+    @Test
+    fun voicePrintEngine_separatesDistinctSpeakersAndBuffersPcm() {
+        fun synthVoice(f0Hz: Double, secondHarmonicWeight: Double, fourthHarmonicWeight: Double): ShortArray {
+            val sr = com.example.voice.VoicePrintEngine.SAMPLE_RATE
+            val n = sr / 2 // 0.5 sec
+            return ShortArray(n) { i ->
+                val t = i.toDouble() / sr
+                val s = kotlin.math.sin(2.0 * kotlin.math.PI * f0Hz * t) * 0.55 +
+                    kotlin.math.sin(2.0 * kotlin.math.PI * (f0Hz * 2.0) * t) * secondHarmonicWeight +
+                    kotlin.math.sin(2.0 * kotlin.math.PI * (f0Hz * 4.0) * t) * fourthHarmonicWeight
+                (s * 11000.0).toInt().coerceIn(-32000, 32000).toShort()
+            }
+        }
+
+        val ownerSample1 = synthVoice(118.0, 0.35, 0.08)
+        val ownerSample2 = synthVoice(122.0, 0.34, 0.09)
+        val strangerSample = synthVoice(255.0, 0.10, 0.55)
+
+        val ownerEmb1 = com.example.voice.VoicePrintEngine.extractEmbedding(ownerSample1)
+        val ownerEmb2 = com.example.voice.VoicePrintEngine.extractEmbedding(ownerSample2)
+        val strangerEmb = com.example.voice.VoicePrintEngine.extractEmbedding(strangerSample)
+
+        assertNotNull(ownerEmb1)
+        assertNotNull(ownerEmb2)
+        assertNotNull(strangerEmb)
+
+        val sameSim = com.example.voice.VoicePrintEngine.cosineSimilarity(ownerEmb1!!.embedding, ownerEmb2!!.embedding)
+        val diffSim = com.example.voice.VoicePrintEngine.cosineSimilarity(ownerEmb1.embedding, strangerEmb!!.embedding)
+
+        assertTrue("Same speaker similarity ($sameSim) should be >= 0.85", sameSim >= 0.85f)
+        assertTrue("Different speaker similarity ($diffSim) should be much lower than same speaker ($sameSim)", diffSim < sameSim - 0.15f)
+
+        val ring = com.example.voice.PcmRingBuffer(capacity = 8)
+        ring.write(shortArrayOf(1, 2, 3, 4, 5), 5)
+        ring.write(shortArrayOf(6, 7, 8, 9, 10), 5)
+        val snap = ring.snapshotLast(5)
+        assertEquals(listOf<Short>(6, 7, 8, 9, 10), snap.toList())
+    }
 }

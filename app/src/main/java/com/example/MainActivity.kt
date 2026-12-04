@@ -152,6 +152,7 @@ fun JarvisRootShell(viewModel: JarvisViewModel) {
     var showSettings by rememberSaveable { mutableStateOf(false) }
 
     val pendingConfirm by viewModel.pendingConfirmation.collectAsStateWithLifecycle()
+    val pendingGuestApproval by viewModel.pendingGuestApproval.collectAsStateWithLifecycle()
     val sosCountdown by viewModel.sosCountdown.collectAsStateWithLifecycle()
     val crashBanner by viewModel.crashLogBanner.collectAsStateWithLifecycle()
 
@@ -341,7 +342,8 @@ fun JarvisRootShell(viewModel: JarvisViewModel) {
                                     }
                                 },
                                 onStartTraining = { viewModel.startWatchAndLearnTraining("") },
-                                onStopTraining = { viewModel.stopAndSaveTraining("", "") }
+                                onStopTraining = { viewModel.stopAndSaveTraining("", "") },
+                                onRevokeGuest = { viewModel.revokeGuestPermission() }
                             )
                         }
                         1 -> {
@@ -419,6 +421,59 @@ fun JarvisRootShell(viewModel: JarvisViewModel) {
             dismissButton = {
                 TextButton(onClick = { viewModel.resolveConfirmation(false) }) {
                     Text("CANCEL", color = JarvisDanger)
+                }
+            }
+        )
+    }
+
+    // Unknown Speaker / Guest Permission Dialog for Boss
+    pendingGuestApproval?.let { guestReq ->
+        var pinInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { viewModel.resolveGuestApproval(false) },
+            containerColor = JarvisSurface,
+            title = { Text("Boss Permission Required", color = MaterialTheme.colorScheme.primary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Voice match: ${guestReq.similarityPct}% (Unknown / Guest Speaker)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = JarvisDanger
+                    )
+                    Text(
+                        text = "Unrecognized voice ne kaha: \"${guestReq.commandText}\"",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = JarvisTextPrimary
+                    )
+                    Text(
+                        text = "Allow karne par SAIM inki safe baatein maanega, par aapka personal data aur phone control lock rahega.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = JarvisTextMuted
+                    )
+                    if (guestReq.requiresPin) {
+                        OutlinedTextField(
+                            value = pinInput,
+                            onValueChange = { pinInput = it },
+                            label = { Text("Enter Safety PIN") },
+                            singleLine = true
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { viewModel.resolveGuestApproval(true, pinInput) },
+                    modifier = Modifier.testTag("allow_guest_button")
+                ) {
+                    Text("ALLOW GUEST")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { viewModel.resolveGuestApproval(false) },
+                    modifier = Modifier.testTag("deny_guest_button")
+                ) {
+                    Text("DENY", color = JarvisDanger)
                 }
             }
         )
