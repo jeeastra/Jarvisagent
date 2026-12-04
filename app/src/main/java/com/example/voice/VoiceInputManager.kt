@@ -52,6 +52,7 @@ class VoiceInputManager(
     private var followUpWindowUntilMs = 0L
     private var partialStabilityJob: Job? = null
     private var lastPartialText = ""
+    private var lastTranscriptEmitMs = 0L
     private var mutedStreamsSaved = false
     private var savedNotifVol = -1
     private var savedSystemVol = -1
@@ -178,6 +179,8 @@ class VoiceInputManager(
         muteBeepStreams()
         stopGoogleRecognition()
         OrbStateBus.setRunState(JarvisRunState.LISTENING, "Boliye...")
+        lastTranscriptEmitMs = 0L
+        lastPartialText = ""
         OrbStateBus.setTranscript("")
 
         val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
@@ -226,20 +229,23 @@ class VoiceInputManager(
             }
             override fun onPartialResults(partialResults: Bundle?) {
                 val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
-                if (partial.isNotBlank()) {
-                    OrbStateBus.setTranscript(partial)
-                    if (partial != lastPartialText) {
-                        lastPartialText = partial
-                        partialStabilityJob?.cancel()
-                        // 900ms partial stability commit for ultra-low latency
-                        partialStabilityJob = scope.launch {
-                            delay(900L)
-                            val committed = lastPartialText
-                            if (committed.isNotBlank()) {
-                                stopGoogleRecognition()
-                                restoreBeepStreams()
-                                onFinalUtterance(committed)
-                            }
+                if (partial.isNotBlank() && partial != lastPartialText) {
+                    lastPartialText = partial
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now - lastTranscriptEmitMs >= 140L) {
+                        lastTranscriptEmitMs = now
+                        OrbStateBus.setTranscript(partial)
+                    }
+                    partialStabilityJob?.cancel()
+                    // 900ms partial stability commit for ultra-low latency
+                    partialStabilityJob = scope.launch {
+                        delay(900L)
+                        val committed = lastPartialText
+                        if (committed.isNotBlank()) {
+                            OrbStateBus.setTranscript(committed)
+                            stopGoogleRecognition()
+                            restoreBeepStreams()
+                            onFinalUtterance(committed)
                         }
                     }
                 }

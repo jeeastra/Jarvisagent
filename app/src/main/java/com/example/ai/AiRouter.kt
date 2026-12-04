@@ -107,7 +107,7 @@ class AiRouter(
         private const val TAG = "AiRouter"
         private const val PRIMARY_TIMEOUT_MS = 25_000L
         private const val FALLBACK_TIMEOUT_MS = 35_000L
-        private const val CIRCUIT_OPEN_MS = 60_000L
+        private const val CIRCUIT_OPEN_MS = 12_000L
 
         private val TRANSIENT_HTTP_REGEX = Regex("\\b(?:429|503|504)\\b")
         private val NON_TRANSIENT_HTTP_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -246,6 +246,7 @@ Assistant: {"say":"बाहर अभी छब्बीस डिग्री 
             append(userMessage)
         }
 
+        var firebaseError = ""
         // 1. Primary: Firebase AI Logic streaming
         if (!isCircuitOpen("firebase")) {
             try {
@@ -276,13 +277,33 @@ Assistant: {"say":"बाहर अभी छब्बीस डिग्री 
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Firebase chat stream error, trying configured 3P fallback", e)
+                firebaseError = e.localizedMessage ?: e.javaClass.simpleName
+                Log.w(TAG, "Firebase chat stream error: $firebaseError", e)
                 tripCircuit("firebase")
             }
+        } else {
+            firebaseError = "Firebase cooldown"
         }
 
-        // 2. Fallback: Groq / OpenRouter if user provided keys
+        // 2. Fallback: User's own Gemini API Key (Google AI Studio REST)
         val secrets = configStore.getSecrets()
+        var geminiKeyError = ""
+        if (secrets.geminiApiKey.isNotBlank()) {
+            val (geminiRes, gErr) = callGeminiDirectApi(
+                apiKey = secrets.geminiApiKey,
+                systemPrompt = effectivePersona,
+                userPrompt = "$dynamicContext\nRecent:\n$historyText\nUser: $userMessage",
+                temperature = 0.85
+            )
+            if (geminiRes != null) {
+                val say = extractFirstJson(geminiRes)?.optString("say").orEmpty().ifBlank { geminiRes }
+                onSentenceReady(say)
+                return geminiRes
+            }
+            geminiKeyError = gErr.orEmpty()
+        }
+
+        // 3. Fallback: Groq / OpenRouter if user provided keys
         if (secrets.groqApiKey.isNotBlank() && !isCircuitOpen("groq")) {
             val groqRes = callOpenAiCompatible(
                 url = "https://api.groq.com/openai/v1/chat/completions",
@@ -319,41 +340,93 @@ Assistant: {"say":"बाहर अभी छब्बीस डिग्री 
             }
         }
 
-        throw IllegalStateException("AI providers unreachable. Check internet or Firebase App Check.")
+        val detail = buildString {
+            if (firebaseError.isNotBlank()) append("Firebase: ${firebaseError.take(90)}")
+            if (geminiKeyError.isNotBlank()) append(" | GeminiKey: ${geminiKeyError.take(90)}")
+            if (secrets.geminiApiKey.isBlank() && secrets.groqApiKey.isBlank() && secrets.openRouterApiKey.isBlank()) {
+                append(" — Settings > AI Providers me Gemini API Key daal kar try karo.")
+            }
+        }
+        throw IllegalStateException(detail.ifBlank { "AI providers unreachable." })
     }
 
     suspend fun generateCodeOrAnalysis(prompt: String): String {
-        val response = runWithFallback(strongPrimary, strongFallback) { model ->
-            val sb = StringBuilder()
-            model.generateContentStream(prompt).collect { chunk ->
-                chunk.text?.let { sb.append(it) }
+        val secrets = configStore.getSecrets()
+        try {
+            val response = runWithFallback(strongPrimary, strongFallback) { model ->
+                val sb = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    chunk.text?.let { sb.append(it) }
+                }
+                sb.toString()
             }
-            sb.toString()
+            if (response.isNotBlank()) return response
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (secrets.geminiApiKey.isNotBlank()) {
+                val (res, _) = callGeminiDirectApi(secrets.geminiApiKey, null, prompt, temperature = 0.4)
+                if (!res.isNullOrBlank()) return res
+            }
+            if (secrets.groqApiKey.isNotBlank()) {
+                val res = callOpenAiCompatible("https://api.groq.com/openai/v1/chat/completions", secrets.groqApiKey, "llama-3.3-70b-versatile", "You are an expert coder and analyst.", prompt, 0.4)
+                if (!res.isNullOrBlank()) return res
+            }
+            throw e
         }
-        return response.ifBlank { throw IllegalStateException("Model returned empty response.") }
+        throw IllegalStateException("Model returned empty response.")
     }
 
     suspend fun generateVisionAnalysis(prompt: String, bitmap: Bitmap): String {
+        val secrets = configStore.getSecrets()
         val multimodal = content {
             image(bitmap)
             text(prompt)
         }
-        val response = runWithFallback(strongPrimary, strongFallback) { model ->
-            model.generateContent(multimodal).text.orEmpty()
+        try {
+            val response = runWithFallback(strongPrimary, strongFallback) { model ->
+                model.generateContent(multimodal).text.orEmpty()
+            }
+            if (response.isNotBlank()) return response
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (secrets.geminiApiKey.isNotBlank()) {
+                val (res, _) = callGeminiDirectApi(secrets.geminiApiKey, null, prompt, bitmap = bitmap, temperature = 0.4)
+                if (!res.isNullOrBlank()) return res
+            }
+            throw e
         }
-        return response.ifBlank { throw IllegalStateException("Vision model returned empty output.") }
+        throw IllegalStateException("Vision model returned empty output.")
     }
 
     suspend fun generateAgentStep(prompt: String): String {
-        return runWithFallback(agentPrimary, agentFallback) { model ->
-            model.generateContent(prompt).text.orEmpty()
+        val secrets = configStore.getSecrets()
+        return try {
+            runWithFallback(agentPrimary, agentFallback) { model ->
+                model.generateContent(prompt).text.orEmpty()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (secrets.geminiApiKey.isNotBlank()) {
+                val (res, _) = callGeminiDirectApi(secrets.geminiApiKey, null, prompt, temperature = 0.2)
+                if (!res.isNullOrBlank()) return res
+            }
+            throw e
         }
     }
 
     suspend fun discoverAndHealthCheckModels(): ModelDiscoveryReport = withContext(Dispatchers.IO) {
         val secrets = configStore.getSecrets()
         val notes = mutableListOf<String>()
-        notes.add("Firebase AI Logic: gemini-3.5-flash-lite (chat_fast/agent) + gemini-4-hydrogen (code_strong/vision) active.")
+        notes.add("Firebase AI Logic: gemini-3.5-flash-lite + gemini-4-hydrogen active.")
+        if (secrets.geminiApiKey.isNotBlank()) {
+            val (pingRes, pingErr) = callGeminiDirectApi(secrets.geminiApiKey, null, "Reply only OK", temperature = 0.1)
+            notes.add(if (pingRes != null) "Gemini API Key: Connected (gemini-2.5-flash OK)" else "Gemini API Key error: $pingErr")
+        } else {
+            notes.add("Gemini API Key: Not set (optional fallback)")
+        }
 
         var discoveredGroq = ""
         if (secrets.groqApiKey.isNotBlank()) {
@@ -373,7 +446,11 @@ Assistant: {"say":"बाहर अभी छब्बीस डिग्री 
             notes.add("OpenRouter: ${freeModels.size} :free models available")
         }
 
-        val chatModel = if (discoveredGroq.isNotBlank()) "gemini-3.5-flash-lite + $discoveredGroq" else "gemini-3.5-flash-lite (Firebase AI)"
+        val chatModel = when {
+            secrets.geminiApiKey.isNotBlank() -> "gemini-3.5-flash-lite + Gemini Key"
+            discoveredGroq.isNotBlank() -> "gemini-3.5-flash-lite + $discoveredGroq"
+            else -> "gemini-3.5-flash-lite (Firebase AI)"
+        }
         val codeModel = "gemini-4-hydrogen (Firebase AI)"
         val visionModel = "gemini-4-hydrogen (Firebase AI)"
         val agentModel = "gemini-3.5-flash-lite (Firebase AI)"
@@ -396,6 +473,79 @@ Assistant: {"say":"बाहर अभी छब्बीस डिग्री 
             summary = summaryModel,
             details = notes.joinToString("\n")
         )
+    }
+
+    private suspend fun callGeminiDirectApi(
+        apiKey: String,
+        systemPrompt: String?,
+        userPrompt: String,
+        bitmap: Bitmap? = null,
+        temperature: Double = 0.7
+    ): Pair<String?, String?> = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.replace(Regex("[\\s\"']"), "").trim()
+        if (cleanKey.isBlank()) return@withContext null to "Gemini API key empty"
+        val modelsToTry = listOf("gemini-2.5-flash", "gemini-2.5-flash-lite")
+        var lastErr: String? = null
+        for (modelId in modelsToTry) {
+            try {
+                val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$cleanKey"
+                val parts = JSONArray().apply {
+                    put(JSONObject().put("text", userPrompt))
+                    if (bitmap != null) {
+                        val baos = java.io.ByteArrayOutputStream()
+                        bitmap.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+                        val b64 = android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.NO_WRAP)
+                        put(JSONObject().put("inlineData", JSONObject().apply {
+                            put("mimeType", "image/jpeg")
+                            put("data", b64)
+                        }))
+                    }
+                }
+                val payload = JSONObject().apply {
+                    if (!systemPrompt.isNullOrBlank()) {
+                        put("systemInstruction", JSONObject().apply {
+                            put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
+                        })
+                    }
+                    put("contents", JSONArray().put(JSONObject().apply {
+                        put("role", "user")
+                        put("parts", parts)
+                    }))
+                    put("generationConfig", JSONObject().apply {
+                        put("temperature", temperature)
+                    })
+                }
+                val req = Request.Builder()
+                    .url(url)
+                    .header("Content-Type", "application/json")
+                    .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val errMsg = runCatching {
+                            JSONObject(raw).optJSONObject("error")?.optString("message")
+                        }.getOrNull().orEmpty().ifBlank { "HTTP ${resp.code}" }
+                        lastErr = "$modelId: $errMsg"
+                        continue
+                    }
+                    val text = JSONObject(raw)
+                        .optJSONArray("candidates")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("content")
+                        ?.optJSONArray("parts")
+                        ?.optJSONObject(0)
+                        ?.optString("text")
+                    if (!text.isNullOrBlank()) {
+                        return@withContext text to null
+                    }
+                    lastErr = "$modelId: Empty candidate"
+                }
+            } catch (e: Exception) {
+                lastErr = e.localizedMessage ?: "Network error"
+            }
+        }
+        null to (lastErr ?: "Gemini API key request failed")
     }
 
     private fun fetchModelIds(url: String, apiKey: String): List<String> {

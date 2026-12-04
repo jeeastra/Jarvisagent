@@ -164,41 +164,87 @@ class VoiceOutputManager(
         OrbStateBus.setRunState(JarvisRunState.IDLE)
     }
 
+    private fun cleanSecret(raw: String): String =
+        raw.replace(Regex("[\\s\"']"), "")
+            .removePrefix("Bearer")
+            .trim()
+
     suspend fun testElevenLabsVoice(voiceId: String, apiKey: String): VoiceTestResult = withContext(Dispatchers.IO) {
-        if (apiKey.isBlank()) {
+        val cleanKey = cleanSecret(apiKey)
+        val cleanVoice = voiceId.replace(Regex("\\s+"), "").trim()
+        if (cleanKey.isBlank()) {
             return@withContext VoiceTestResult(false, "ElevenLabs API key khaali hai.")
         }
-        if (voiceId.isBlank()) {
+        if (cleanVoice.isBlank()) {
             return@withContext VoiceTestResult(false, "Voice ID paste karo.")
         }
-        val (file, error) = fetchElevenLabsAudio("हाँ यार, आवाज़ बिल्कुल तैयार है।", voiceId.trim(), apiKey.trim())
+        val (file, error) = fetchElevenLabsAudio("हाँ यार, आवाज़ बिल्कुल तैयार है।", cleanVoice, cleanKey)
         if (file != null) {
+            lastWarningShown = false
             playMp3File(file)
             file.delete()
-            VoiceTestResult(true, "OK — ye Voice ID perfectly kaam kar rahi hai!")
+            VoiceTestResult(true, "OK — ye Voice ID aur API Key perfectly kaam kar rahi hai!")
         } else {
-            VoiceTestResult(false, error ?: "Unknown error")
+            VoiceTestResult(false, error ?: "Unknown ElevenLabs error")
         }
     }
 
     private fun fetchElevenLabsAudio(text: String, voiceId: String, apiKey: String): Pair<File?, String?> {
+        val cleanKey = cleanSecret(apiKey)
+        val cleanVoice = voiceId.replace(Regex("\\s+"), "").trim()
+        if (cleanKey.isBlank() || cleanVoice.isBlank()) {
+            return null to "API Key ya Voice ID khaali hai"
+        }
+        val firstAttempt = callTtsEndpoint(
+            text = text,
+            voiceId = cleanVoice,
+            apiKey = cleanKey,
+            modelId = "eleven_flash_v2_5",
+            includeLanguageCode = true
+        )
+        if (firstAttempt.first != null) return firstAttempt
+
+        val errLower = firstAttempt.second.orEmpty().lowercase()
+        // Retry once with eleven_multilingual_v2 if voice/plan rejects eleven_flash_v2_5 or language_code
+        if ("400" in errLower || "422" in errLower || "model" in errLower || "language" in errLower) {
+            val fallbackAttempt = callTtsEndpoint(
+                text = text,
+                voiceId = cleanVoice,
+                apiKey = cleanKey,
+                modelId = "eleven_multilingual_v2",
+                includeLanguageCode = false
+            )
+            if (fallbackAttempt.first != null) return fallbackAttempt
+        }
+        return firstAttempt
+    }
+
+    private fun callTtsEndpoint(
+        text: String,
+        voiceId: String,
+        apiKey: String,
+        modelId: String,
+        includeLanguageCode: Boolean
+    ): Pair<File?, String?> {
         return try {
             val url = "https://api.elevenlabs.io/v1/text-to-speech/$voiceId?output_format=mp3_22050_32"
             val bodyJson = JSONObject().apply {
                 put("text", text)
-                put("model_id", "eleven_flash_v2_5")
-                put("language_code", "hi")
+                put("model_id", modelId)
+                if (includeLanguageCode) {
+                    put("language_code", "hi")
+                }
                 put("voice_settings", JSONObject().apply {
-                    put("stability", 0.4)
+                    put("stability", 0.45)
                     put("similarity_boost", 0.75)
-                    put("style", 0.3)
+                    put("style", 0.25)
                     put("use_speaker_boost", true)
-                    put("speed", 1.1)
                 })
             }
             val req = Request.Builder()
                 .url(url)
                 .header("xi-api-key", apiKey)
+                .header("Accept", "audio/mpeg")
                 .header("Content-Type", "application/json")
                 .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
                 .build()
@@ -220,13 +266,28 @@ class VoiceOutputManager(
     }
 
     private fun mapElevenLabsError(code: Int, rawBody: String): String {
-        val lower = rawBody.lowercase()
+        val parsed = runCatching { JSONObject(rawBody) }.getOrNull()
+        val detailObj = parsed?.optJSONObject("detail")
+        val status = detailObj?.optString("status").orEmpty().lowercase()
+        val message = detailObj?.optString("message").orEmpty()
+            .ifBlank { parsed?.optString("detail").orEmpty() }
+            .ifBlank { rawBody }
+        val combined = "$status ${message.lowercase()}"
+
         return when {
-            "voice_not_found" in lower -> "ye ID tumhare account me nahi mili, pehle My Voices me add karo"
-            "paid_plan_required" in lower || "library" in lower -> "free plan me library voices API se nahi chalti"
-            code == 401 || "invalid_api_key" in lower -> "ElevenLabs API key galat hai"
-            "quota_exceeded" in lower || code == 429 -> "ElevenLabs quota khatam ho gaya hai"
-            else -> "HTTP $code: ${rawBody.take(120)}"
+            "missing_permissions" in combined ->
+                "API key me 'Text to Speech' permission ON nahi hai — ElevenLabs me key edit karke TTS enable karo."
+            "detected_unusual_activity" in combined || "unusual_activity" in combined ->
+                "ElevenLabs ne is network/VPN IP par free-tier block lagaya hai (unusual activity). VPN off/change karo ya Android voice use karo."
+            "invalid_api_key" in combined ->
+                "ElevenLabs API key galat hai (invalid_api_key)."
+            "voice_not_found" in combined ->
+                "Ye Voice ID tumhare account me nahi mili — 'My Voices' me add karke sahi ID paste karo."
+            "paid_plan_required" in combined || "voice_library" in combined ->
+                "Free plan me Voice Library voices API se nahi chalti — default ya apni cloned voice ID use karo."
+            "quota_exceeded" in combined || "character_limit" in combined || code == 429 ->
+                "ElevenLabs character quota khatam ho gaya hai."
+            else -> "HTTP $code${if (status.isNotBlank()) " ($status)" else ""}: ${message.take(150)}"
         }
     }
 

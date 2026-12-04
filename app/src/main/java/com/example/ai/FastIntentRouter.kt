@@ -292,8 +292,8 @@ class FastIntentRouter(
             }
         }
 
-        // 13. Quick Greetings
-        if (lower in setOf("hi", "hello", "hey", "hey jarvis", "namaste", "kaise ho")) {
+        // 13. Quick Greetings (English + Hinglish + Hindi Devanagari STT)
+        if (isQuickGreeting(text)) {
             return FastIntentResult.Handled("अरे बढ़िया यार! बताओ आज क्या करना है?", SituationMood.HAPPY)
         }
 
@@ -334,6 +334,21 @@ class FastIntentRouter(
     }
 
     companion object {
+        private val QUICK_GREETINGS = setOf(
+            "hi", "hii", "hello", "hey", "hey jarvis", "hi jarvis", "hello jarvis",
+            "namaste", "namaskar", "kaise ho", "kya haal hai",
+            "हेलो", "हलो", "हैलो", "हाय", "नमस्ते", "नमस्कार",
+            "कैसे हो", "क्या हाल है", "हे जार्विस", "हेलो जार्विस", "हाय जार्विस"
+        )
+
+        fun isQuickGreeting(rawText: String): Boolean {
+            val cleaned = rawText.trim()
+                .lowercase()
+                .trimEnd('.', '!', '?', '।', ',')
+                .trim()
+            return cleaned in QUICK_GREETINGS
+        }
+
         private fun String.containsAny(vararg keys: String): Boolean = keys.any { this.contains(it) }
 
         fun parseSpeakingStyleVoiceCommand(rawText: String): FastIntentResult.TeachSpeakingStyle? {

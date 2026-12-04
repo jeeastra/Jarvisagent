@@ -141,6 +141,10 @@ object OrbStateBus {
     private val _overlaySettings = MutableStateFlow(OverlaySettings())
     val overlaySettings: StateFlow<OverlaySettings> = _overlaySettings.asStateFlow()
 
+    @Volatile
+    var latestAudioLevel: Float = 0f
+        private set
+
     fun setRunState(runState: JarvisRunState, detail: String = runState.label) {
         val defaultMood = when (runState) {
             JarvisRunState.IDLE -> if (isNightHour()) SituationMood.IDLE_NIGHT else SituationMood.IDLE_DAY
@@ -173,7 +177,7 @@ object OrbStateBus {
     }
 
     fun setAudioLevel(level: Float) {
-        _state.update { it.copy(audioLevel = level.coerceIn(0f, 1f)) }
+        latestAudioLevel = level.coerceIn(0f, 1f)
     }
 
     fun setTranscript(text: String) {

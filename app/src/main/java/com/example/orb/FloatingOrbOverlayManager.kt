@@ -263,16 +263,17 @@ private class JarvisFloatingOrbView(context: Context) : View(context) {
         val cy = h / 2f
         val minDim = min(w, h)
 
+        val audioLevel = OrbStateBus.latestAudioLevel
         val speedMul = settings.pulseSpeed * when (snapshot.runState) {
             JarvisRunState.IDLE -> 0.7f
             JarvisRunState.THINKING -> 2.1f
-            JarvisRunState.SPEAKING -> 1.6f + snapshot.audioLevel
+            JarvisRunState.SPEAKING -> 1.6f + audioLevel
             JarvisRunState.TRAINING -> 1.8f
             JarvisRunState.EXECUTING -> 1.9f
             else -> 1.1f
         }
         val t = elapsedSec * speedMul
-        val breathe = 1f + 0.05f * sin(t * 2.4f) + snapshot.audioLevel * 0.1f
+        val breathe = 1f + 0.05f * sin(t * 2.4f) + audioLevel * 0.1f
         val r = minDim * 0.34f * breathe
 
         val accentInt = shiftHueArgb(

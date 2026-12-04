@@ -81,7 +81,7 @@ internal object OrbGeometry {
                 val dy = pts[i].y - pts[j].y
                 val dz = pts[i].z - pts[j].z
                 val distSq = dx * dx + dy * dy + dz * dz
-                if (distSq < 0.36f) {
+                if (distSq < 0.27f) {
                     list.add(i to j)
                 }
             }
@@ -91,7 +91,7 @@ internal object OrbGeometry {
 
     val particles: List<OrbitParticle> by lazy {
         val rng = Random(4219)
-        List(110) {
+        List(64) {
             OrbitParticle(
                 angle = rng.nextFloat() * (2f * PI.toFloat()),
                 radiusMul = 0.72f + rng.nextFloat() * 0.44f,
@@ -164,7 +164,7 @@ fun JarvisOrbCanvas(
         JarvisRunState.WAKE -> 1.9f
         JarvisRunState.LISTENING -> 0.9f
         JarvisRunState.THINKING -> 2.1f
-        JarvisRunState.SPEAKING -> 1.5f + snapshot.audioLevel * 1.1f
+        JarvisRunState.SPEAKING -> 1.5f
         JarvisRunState.TRAINING -> 1.7f
         JarvisRunState.EXECUTING -> 1.85f
         JarvisRunState.ERROR -> 1.3f
@@ -209,17 +209,19 @@ fun JarvisOrbCanvas(
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val timeSec = timeSecState.floatValue
+            val audioLevel = OrbStateBus.latestAudioLevel
             val minDim = size.minDimension
             val cx = size.width / 2f
             val cy = size.height / 2f
             val baseRadius = minDim * 0.34f
-            val t = timeSec * speedMul
+            val effectiveSpeedMul = if (snapshot.runState == JarvisRunState.SPEAKING) speedMul + audioLevel * 1.1f else speedMul
+            val t = timeSec * effectiveSpeedMul
 
             val breathe = when (snapshot.runState) {
                 JarvisRunState.IDLE -> 1f + 0.03f * sin(timeSec * 1.8f)
-                JarvisRunState.LISTENING -> 1f + 0.05f * sin(timeSec * 3.2f) + snapshot.audioLevel * 0.08f
+                JarvisRunState.LISTENING -> 1f + 0.05f * sin(timeSec * 3.2f) + audioLevel * 0.08f
                 JarvisRunState.THINKING -> 1f + 0.07f * sin(timeSec * 6.5f)
-                JarvisRunState.SPEAKING -> 1f + 0.04f * sin(timeSec * 5f) + snapshot.audioLevel * 0.16f
+                JarvisRunState.SPEAKING -> 1f + 0.04f * sin(timeSec * 5f) + audioLevel * 0.16f
                 JarvisRunState.TRAINING -> 1f + 0.06f * sin(timeSec * 4.5f)
                 else -> 1f + 0.05f * sin(timeSec * 4.2f)
             }
@@ -237,12 +239,12 @@ fun JarvisOrbCanvas(
                 center = Offset(cx, cy)
             )
 
-            // 2. 24 crisp radial audio-reactive rays (zero Brush allocations)
-            val rayCount = 24
+            // 2. 18 crisp radial audio-reactive rays (zero Brush allocations)
+            val rayCount = 18
             val rayBaseAmp = when (snapshot.runState) {
-                JarvisRunState.SPEAKING -> 0.28f + snapshot.audioLevel * 0.55f
+                JarvisRunState.SPEAKING -> 0.28f + audioLevel * 0.55f
                 JarvisRunState.THINKING -> 0.35f + 0.15f * sin(t * 2f)
-                JarvisRunState.LISTENING -> 0.22f + snapshot.audioLevel * 0.38f
+                JarvisRunState.LISTENING -> 0.22f + audioLevel * 0.38f
                 JarvisRunState.TRAINING -> 0.30f
                 else -> 0.16f
             }

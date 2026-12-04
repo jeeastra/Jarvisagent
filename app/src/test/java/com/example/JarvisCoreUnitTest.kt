@@ -87,4 +87,13 @@ class JarvisCoreUnitTest {
         assertTrue(reset!!.isReset)
         assertEquals(com.example.ai.SpeakingStylePreset.HINGLISH_NATURAL.key, reset.presetKey)
     }
+
+    @Test
+    fun quickGreeting_matchesDevanagariAndEnglishGreetings() {
+        assertTrue(com.example.ai.FastIntentRouter.isQuickGreeting("हेलो"))
+        assertTrue(com.example.ai.FastIntentRouter.isQuickGreeting("नमस्ते!"))
+        assertTrue(com.example.ai.FastIntentRouter.isQuickGreeting("Hello"))
+        assertTrue(com.example.ai.FastIntentRouter.isQuickGreeting("कैसे हो?"))
+        assertTrue(!com.example.ai.FastIntentRouter.isQuickGreeting("YouTube video banao"))
+    }
 }

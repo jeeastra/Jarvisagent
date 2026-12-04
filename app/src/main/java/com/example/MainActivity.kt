@@ -145,37 +145,21 @@ fun JarvisRootShell(viewModel: JarvisViewModel) {
             micPermLauncher.launch(perms)
         }
     }
-    val secrets by viewModel.secrets.collectAsStateWithLifecycle()
-    val overlay by viewModel.overlaySettings.collectAsStateWithLifecycle()
-    val liveScreen by viewModel.liveScreen.collectAsStateWithLifecycle()
-    val messages by viewModel.chatMessages.collectAsStateWithLifecycle()
-    val isListeningActive by viewModel.isListeningActive.collectAsStateWithLifecycle()
-    val isTraining by viewModel.isTraining.collectAsStateWithLifecycle()
-    val recordedSteps by viewModel.recordedTrainingSteps.collectAsStateWithLifecycle()
-    val trainedTasks by viewModel.trainedTasks.collectAsStateWithLifecycle()
-    val phoneHealth by viewModel.phoneHealth.collectAsStateWithLifecycle()
-    val notifications by viewModel.activeNotifications.collectAsStateWithLifecycle()
-    val triggers by viewModel.triggers.collectAsStateWithLifecycle()
-    val memoryFacts by viewModel.memoryFacts.collectAsStateWithLifecycle()
-    val activityLogs by viewModel.activityLogs.collectAsStateWithLifecycle()
-    val reminders by viewModel.reminders.collectAsStateWithLifecycle()
-    val todos by viewModel.todos.collectAsStateWithLifecycle()
-    val diary by viewModel.diaryEntries.collectAsStateWithLifecycle()
-    val expenses by viewModel.expenses.collectAsStateWithLifecycle()
-    val voskProgress by viewModel.voskProgress.collectAsStateWithLifecycle()
-    val youtubeReport by viewModel.youtubeReport.collectAsStateWithLifecycle()
-    val creatorOutput by viewModel.creatorOutput.collectAsStateWithLifecycle()
-    val lastCode by viewModel.lastGeneratedCode.collectAsStateWithLifecycle()
-    val voiceTestResult by viewModel.voiceTestResult.collectAsStateWithLifecycle()
-    val modelReport by viewModel.modelReport.collectAsStateWithLifecycle()
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+
     val pendingConfirm by viewModel.pendingConfirmation.collectAsStateWithLifecycle()
     val sosCountdown by viewModel.sosCountdown.collectAsStateWithLifecycle()
     val crashBanner by viewModel.crashLogBanner.collectAsStateWithLifecycle()
 
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-    var showSettings by rememberSaveable { mutableStateOf(false) }
-
     if (showSettings) {
+        val secrets by viewModel.secrets.collectAsStateWithLifecycle()
+        val overlay by viewModel.overlaySettings.collectAsStateWithLifecycle()
+        val memoryFacts by viewModel.memoryFacts.collectAsStateWithLifecycle()
+        val activityLogs by viewModel.activityLogs.collectAsStateWithLifecycle()
+        val voiceTestResult by viewModel.voiceTestResult.collectAsStateWithLifecycle()
+        val modelReport by viewModel.modelReport.collectAsStateWithLifecycle()
+
         SettingsScreen(
             viewModel = viewModel,
             config = config,
@@ -314,6 +298,12 @@ fun JarvisRootShell(viewModel: JarvisViewModel) {
                     when (selectedTab) {
                         0 -> {
                             val orbState by viewModel.orbState.collectAsStateWithLifecycle()
+                            val overlay by viewModel.overlaySettings.collectAsStateWithLifecycle()
+                            val liveScreen by viewModel.liveScreen.collectAsStateWithLifecycle()
+                            val messages by viewModel.chatMessages.collectAsStateWithLifecycle()
+                            val isListeningActive by viewModel.isListeningActive.collectAsStateWithLifecycle()
+                            val isTraining by viewModel.isTraining.collectAsStateWithLifecycle()
+                            val voskProgress by viewModel.voskProgress.collectAsStateWithLifecycle()
                             HomeScreen(
                                 orbState = orbState,
                                 config = config,
@@ -344,39 +334,60 @@ fun JarvisRootShell(viewModel: JarvisViewModel) {
                                 onStopTraining = { viewModel.stopAndSaveTraining("", "") }
                             )
                         }
-                        1 -> ChatScreen(
-                            messages = messages,
-                            onSendText = { viewModel.handleUserInput(it) },
-                            onMicWake = { ensureMicThen { viewModel.onOrbTapped() } }
-                        )
-                        2 -> TrainAndMonitorScreen(
-                            isTraining = isTraining,
-                            recordedSteps = recordedSteps,
-                            trainedTasks = trainedTasks,
-                            liveScreen = liveScreen,
-                            phoneHealth = phoneHealth,
-                            notifications = notifications,
-                            triggers = triggers,
-                            onStartTraining = { viewModel.startWatchAndLearnTraining(it) },
-                            onSaveTraining = { name, trig -> viewModel.stopAndSaveTraining(name, trig) },
-                            onCancelTraining = { com.example.automation.TaskTrainingManager.cancelTraining() },
-                            onReplayTask = { viewModel.replayTrainedTask(it) },
-                            onDeleteTask = { viewModel.deleteTrainedTask(it) },
-                            onAddTrigger = { ev, match, say -> viewModel.addTriggerRule(ev, match, say) },
-                            onToggleTrigger = { id, en -> viewModel.toggleTriggerRule(id, en) },
-                            onReadNotifications = { viewModel.handleUserInput("Notifications padho") }
-                        )
-                        else -> CreatorAndToolsScreen(
-                            viewModel = viewModel,
-                            config = config,
-                            youtubeReport = youtubeReport,
-                            creatorOutput = creatorOutput,
-                            lastCode = lastCode,
-                            reminders = reminders,
-                            todos = todos,
-                            diaryEntries = diary,
-                            expenses = expenses
-                        )
+                        1 -> {
+                            val messages by viewModel.chatMessages.collectAsStateWithLifecycle()
+                            ChatScreen(
+                                messages = messages,
+                                onSendText = { viewModel.handleUserInput(it) },
+                                onMicWake = { ensureMicThen { viewModel.onOrbTapped() } }
+                            )
+                        }
+                        2 -> {
+                            val isTraining by viewModel.isTraining.collectAsStateWithLifecycle()
+                            val recordedSteps by viewModel.recordedTrainingSteps.collectAsStateWithLifecycle()
+                            val trainedTasks by viewModel.trainedTasks.collectAsStateWithLifecycle()
+                            val liveScreen by viewModel.liveScreen.collectAsStateWithLifecycle()
+                            val phoneHealth by viewModel.phoneHealth.collectAsStateWithLifecycle()
+                            val notifications by viewModel.activeNotifications.collectAsStateWithLifecycle()
+                            val triggers by viewModel.triggers.collectAsStateWithLifecycle()
+                            TrainAndMonitorScreen(
+                                isTraining = isTraining,
+                                recordedSteps = recordedSteps,
+                                trainedTasks = trainedTasks,
+                                liveScreen = liveScreen,
+                                phoneHealth = phoneHealth,
+                                notifications = notifications,
+                                triggers = triggers,
+                                onStartTraining = { viewModel.startWatchAndLearnTraining(it) },
+                                onSaveTraining = { name, trig -> viewModel.stopAndSaveTraining(name, trig) },
+                                onCancelTraining = { com.example.automation.TaskTrainingManager.cancelTraining() },
+                                onReplayTask = { viewModel.replayTrainedTask(it) },
+                                onDeleteTask = { viewModel.deleteTrainedTask(it) },
+                                onAddTrigger = { ev, match, say -> viewModel.addTriggerRule(ev, match, say) },
+                                onToggleTrigger = { id, en -> viewModel.toggleTriggerRule(id, en) },
+                                onReadNotifications = { viewModel.handleUserInput("Notifications padho") }
+                            )
+                        }
+                        else -> {
+                            val youtubeReport by viewModel.youtubeReport.collectAsStateWithLifecycle()
+                            val creatorOutput by viewModel.creatorOutput.collectAsStateWithLifecycle()
+                            val lastCode by viewModel.lastGeneratedCode.collectAsStateWithLifecycle()
+                            val reminders by viewModel.reminders.collectAsStateWithLifecycle()
+                            val todos by viewModel.todos.collectAsStateWithLifecycle()
+                            val diary by viewModel.diaryEntries.collectAsStateWithLifecycle()
+                            val expenses by viewModel.expenses.collectAsStateWithLifecycle()
+                            CreatorAndToolsScreen(
+                                viewModel = viewModel,
+                                config = config,
+                                youtubeReport = youtubeReport,
+                                creatorOutput = creatorOutput,
+                                lastCode = lastCode,
+                                reminders = reminders,
+                                todos = todos,
+                                diaryEntries = diary,
+                                expenses = expenses
+                            )
+                        }
                     }
                 }
             }

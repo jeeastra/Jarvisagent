@@ -108,6 +108,7 @@ fun SettingsScreen(
     var userName by remember(config.userName) { mutableStateOf(config.userName) }
     var voiceId by remember(config.elevenLabsVoiceId) { mutableStateOf(config.elevenLabsVoiceId) }
     var elevenKey by remember(secrets.elevenLabsApiKey) { mutableStateOf(secrets.elevenLabsApiKey) }
+    var geminiKey by remember(secrets.geminiApiKey) { mutableStateOf(secrets.geminiApiKey) }
     var groqKey by remember(secrets.groqApiKey) { mutableStateOf(secrets.groqApiKey) }
     var openRouterKey by remember(secrets.openRouterApiKey) { mutableStateOf(secrets.openRouterApiKey) }
     var ytClientId by remember(secrets.youtubeClientId) { mutableStateOf(secrets.youtubeClientId) }
@@ -295,7 +296,7 @@ fun SettingsScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = {
-                                viewModel.saveSecrets(secrets.copy(elevenLabsApiKey = elevenKey))
+                                viewModel.updateSecrets { it.copy(elevenLabsApiKey = elevenKey.trim()) }
                                 viewModel.testElevenLabsVoice(voiceId, elevenKey)
                             },
                             modifier = Modifier.weight(1f).testTag("test_voice_button")
@@ -432,9 +433,16 @@ fun SettingsScreen(
             item {
                 SettingsCard("AI PROVIDERS & MODEL DIAGNOSTICS") {
                     Text(
-                        text = "Built-in Firebase AI Logic (Gemini 4 Hydrogen & 3.5 Flash-Lite) active with zero key needed. Optional fallback keys:",
+                        text = "Built-in Firebase AI Logic active hai. Agar real phone APK me App Check fail ho to neeche apni Gemini API Key (Google AI Studio) daal kar SAVE KEYS dabao:",
                         style = MaterialTheme.typography.bodySmall,
                         color = JarvisTextMuted
+                    )
+                    OutlinedTextField(
+                        value = geminiKey,
+                        onValueChange = { geminiKey = it },
+                        label = { Text("Gemini API Key (Google AI Studio)") },
+                        modifier = Modifier.fillMaxWidth().testTag("gemini_api_key_input"),
+                        singleLine = true
                     )
                     OutlinedTextField(value = groqKey, onValueChange = { groqKey = it }, label = { Text("Groq API Key (Optional)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                     OutlinedTextField(value = openRouterKey, onValueChange = { openRouterKey = it }, label = { Text("OpenRouter API Key (Optional)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
@@ -442,14 +450,29 @@ fun SettingsScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = {
-                                viewModel.saveSecrets(secrets.copy(groqApiKey = groqKey, openRouterApiKey = openRouterKey))
+                                viewModel.updateSecrets {
+                                    it.copy(
+                                        geminiApiKey = geminiKey.trim(),
+                                        groqApiKey = groqKey.trim(),
+                                        openRouterApiKey = openRouterKey.trim()
+                                    )
+                                }
                             },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).testTag("save_ai_keys_button")
                         ) {
                             Text("SAVE KEYS")
                         }
                         Button(
-                            onClick = { viewModel.runModelDiscovery() },
+                            onClick = {
+                                viewModel.updateSecrets {
+                                    it.copy(
+                                        geminiApiKey = geminiKey.trim(),
+                                        groqApiKey = groqKey.trim(),
+                                        openRouterApiKey = openRouterKey.trim()
+                                    )
+                                }
+                                viewModel.runModelDiscovery()
+                            },
                             modifier = Modifier.weight(1f)
                         ) {
                             Text("HEALTH CHECK")
@@ -492,8 +515,8 @@ fun SettingsScreen(
 
                     Button(
                         onClick = {
-                            viewModel.saveSecrets(
-                                secrets.copy(
+                            viewModel.updateSecrets {
+                                it.copy(
                                     youtubeClientId = ytClientId,
                                     youtubeClientSecret = ytClientSecret,
                                     youtubeApiKey = ytApiKey,
@@ -502,7 +525,7 @@ fun SettingsScreen(
                                     githubPat = ghPat,
                                     safetyPin = safetyPin
                                 )
-                            )
+                            }
                             scope.launch {
                                 viewModel.configStore.updateConfig {
                                     it.copy(

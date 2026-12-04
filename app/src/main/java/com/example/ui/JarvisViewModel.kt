@@ -780,6 +780,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         _secrets.value = updated
     }
 
+    fun updateSecrets(transform: (JarvisSecrets) -> JarvisSecrets) {
+        val next = transform(configStore.getSecrets())
+        configStore.saveSecrets(next)
+        _secrets.value = next
+    }
+
     fun testElevenLabsVoice(voiceId: String, apiKey: String) {
         viewModelScope.launch {
             val result = voiceOut.testElevenLabsVoice(voiceId, apiKey)
