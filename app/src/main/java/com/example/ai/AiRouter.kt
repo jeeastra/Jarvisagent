@@ -139,6 +139,12 @@ Assistant: {"say":"बाहर अभी छब्बीस डिग्री 
     }
 
     private val circuitOpenedAt = ConcurrentHashMap<String, Long>()
+    @Volatile
+    private var cachedWorkingGeminiKeyModel: String? = null
+    @Volatile
+    private var cachedGeminiModelsList: List<String> = emptyList()
+    @Volatile
+    private var cachedGeminiModelsFetchedAt: Long = 0L
 
     private fun buildFirebaseModel(modelName: String, level: ThinkingLevel, temp: Float): GenerativeModel =
         Firebase.ai.generativeModel(
@@ -423,7 +429,8 @@ Assistant: {"say":"बाहर अभी छब्बीस डिग्री 
         notes.add("Firebase AI Logic: gemini-3.5-flash-lite + gemini-4-hydrogen active.")
         if (secrets.geminiApiKey.isNotBlank()) {
             val (pingRes, pingErr) = callGeminiDirectApi(secrets.geminiApiKey, null, "Reply only OK", temperature = 0.1)
-            notes.add(if (pingRes != null) "Gemini API Key: Connected (gemini-2.5-flash OK)" else "Gemini API Key error: $pingErr")
+            val usedModel = cachedWorkingGeminiKeyModel ?: "Gemini"
+            notes.add(if (pingRes != null) "Gemini API Key: Connected ($usedModel OK)" else "Gemini API Key error: $pingErr")
         } else {
             notes.add("Gemini API Key: Not set (optional fallback)")
         }
@@ -475,6 +482,76 @@ Assistant: {"say":"बाहर अभी छब्बीस डिग्री 
         )
     }
 
+    private fun resolveGeminiApiKeyModels(cleanKey: String): List<String> {
+        val now = System.currentTimeMillis()
+        val cachedWorking = cachedWorkingGeminiKeyModel
+        if (cachedGeminiModelsList.isNotEmpty() && now - cachedGeminiModelsFetchedAt < 10 * 60_000L) {
+            return buildList {
+                if (cachedWorking != null) add(cachedWorking)
+                addAll(cachedGeminiModelsList.filter { it != cachedWorking })
+            }
+        }
+
+        val discovered = runCatching {
+            val req = Request.Builder()
+                .url("https://generativelanguage.googleapis.com/v1beta/models?key=$cleanKey")
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList<String>()
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("models") ?: return@use emptyList<String>()
+                val list = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val m = arr.optJSONObject(i) ?: continue
+                    val rawName = m.optString("name").removePrefix("models/").trim()
+                    val methods = m.optJSONArray("supportedGenerationMethods")
+                    val supportsGen = methods != null && (0 until methods.length()).any { methods.optString(it) == "generateContent" }
+                    val lower = rawName.lowercase()
+                    if (
+                        supportsGen &&
+                        lower.contains("gemini") &&
+                        !lower.contains("embedding") &&
+                        !lower.contains("aqa") &&
+                        !lower.contains("imagen") &&
+                        !lower.contains("veo") &&
+                        !lower.contains("tts") &&
+                        !lower.contains("1.0") &&
+                        !lower.contains("1.5") &&
+                        !lower.contains("2.0") &&
+                        !lower.contains("2.5")
+                    ) {
+                        list.add(rawName)
+                    }
+                }
+                // Rank fastest/newest general flash models first
+                list.sortedWith(
+                    compareBy<String>(
+                        { !(it.contains("flash-lite", true) || it.contains("hydrogen", true)) },
+                        { !it.contains("flash", true) },
+                        { it.contains("exp", true) }
+                    ).thenByDescending { it }
+                )
+            }
+        }.getOrDefault(emptyList())
+
+        val defaults = listOf(
+            "gemini-4-hydrogen",
+            "gemini-3.5-flash-lite",
+            "gemini-3.8-flash",
+            "gemini-3-flash-preview",
+            "gemini-3.1-flash-lite-preview"
+        )
+        val merged = (if (discovered.isNotEmpty()) discovered + defaults else defaults).distinct().take(6)
+        if (discovered.isNotEmpty()) {
+            cachedGeminiModelsList = merged
+            cachedGeminiModelsFetchedAt = now
+        }
+        return buildList {
+            if (cachedWorking != null) add(cachedWorking)
+            addAll(merged.filter { it != cachedWorking })
+        }
+    }
+
     private suspend fun callGeminiDirectApi(
         apiKey: String,
         systemPrompt: String?,
@@ -484,7 +561,7 @@ Assistant: {"say":"बाहर अभी छब्बीस डिग्री 
     ): Pair<String?, String?> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.replace(Regex("[\\s\"']"), "").trim()
         if (cleanKey.isBlank()) return@withContext null to "Gemini API key empty"
-        val modelsToTry = listOf("gemini-2.5-flash", "gemini-2.5-flash-lite")
+        val modelsToTry = resolveGeminiApiKeyModels(cleanKey)
         var lastErr: String? = null
         for (modelId in modelsToTry) {
             try {
@@ -527,6 +604,9 @@ Assistant: {"say":"बाहर अभी छब्बीस डिग्री 
                             JSONObject(raw).optJSONObject("error")?.optString("message")
                         }.getOrNull().orEmpty().ifBlank { "HTTP ${resp.code}" }
                         lastErr = "$modelId: $errMsg"
+                        if (cachedWorkingGeminiKeyModel == modelId) {
+                            cachedWorkingGeminiKeyModel = null
+                        }
                         continue
                     }
                     val text = JSONObject(raw)
@@ -537,6 +617,7 @@ Assistant: {"say":"बाहर अभी छब्बीस डिग्री 
                         ?.optJSONObject(0)
                         ?.optString("text")
                     if (!text.isNullOrBlank()) {
+                        cachedWorkingGeminiKeyModel = modelId
                         return@withContext text to null
                     }
                     lastErr = "$modelId: Empty candidate"

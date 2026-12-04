@@ -208,11 +208,11 @@ fun HomeScreen(
             ) {
                 Icon(
                     imageVector = if (isRunning) Icons.Default.Stop else Icons.Default.PlayArrow,
-                    contentDescription = if (isRunning) "Stop Jarvis" else "Start Jarvis"
+                    contentDescription = if (isRunning) "Stop Wake Word" else "Start Wake Word"
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = if (isRunning) "STOP" else "START JARVIS",
+                    text = if (isRunning) "WAKE ON • STOP" else "START WAKE",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold
                 )

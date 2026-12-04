@@ -161,6 +161,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val _sosCountdown = MutableStateFlow<Int?>(null)
     val sosCountdown: StateFlow<Int?> = _sosCountdown.asStateFlow()
     private var sosJob: Job? = null
+    private var manuallyStoppedWake = false
 
     private val _crashLogBanner = MutableStateFlow<String?>(null)
     val crashLogBanner: StateFlow<String?> = _crashLogBanner.asStateFlow()
@@ -239,12 +240,25 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun ensureWakeWordAutoStartedIfPermitted() {
+        if (!manuallyStoppedWake && hasMicPermission() && !isListeningActive.value) {
+            if (!JarvisService.isRunning) {
+                runCatching { JarvisService.start(ctx) }
+            }
+            voiceIn.startAlwaysOnWakeWord(config.value.wakeWord)
+        }
+    }
+
     fun toggleAssistantService() {
-        if (JarvisService.isRunning || isListeningActive.value) {
+        if (isListeningActive.value) {
+            manuallyStoppedWake = true
             voiceIn.stopAll()
             voiceOut.stopSpeaking()
-            JarvisService.stop(ctx)
+            if (JarvisService.isRunning && !overlaySettings.value.enabled) {
+                JarvisService.stop(ctx)
+            }
         } else {
+            manuallyStoppedWake = false
             JarvisService.start(ctx)
             if (hasMicPermission()) {
                 voiceIn.startAlwaysOnWakeWord(config.value.wakeWord)
@@ -259,11 +273,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             voiceOut.stopSpeaking()
             return
         }
+        manuallyStoppedWake = false
         if (!JarvisService.isRunning) {
             JarvisService.start(ctx)
         }
         if (hasMicPermission()) {
-            voiceIn.wakeImmediatelyForCommand(config.value.followUpSeconds)
+            // Also keep always-on wake word armed once the command finishes
+            voiceIn.wakeImmediatelyForCommand(config.value.followUpSeconds, keepWakeArmedAfter = true)
         } else {
             onMicPermissionDenied()
         }

@@ -96,4 +96,15 @@ class JarvisCoreUnitTest {
         assertTrue(com.example.ai.FastIntentRouter.isQuickGreeting("कैसे हो?"))
         assertTrue(!com.example.ai.FastIntentRouter.isQuickGreeting("YouTube video banao"))
     }
+
+    @Test
+    fun wakeWord_matchesExactAndPhoneticVariants() {
+        assertTrue(com.example.voice.VoiceInputManager.matchesWakeWord("jarvis", "jarvis"))
+        assertTrue(com.example.voice.VoiceInputManager.matchesWakeWord("hey jarvis what is time", "jarvis"))
+        assertTrue(com.example.voice.VoiceInputManager.matchesWakeWord("jervis", "jarvis"))
+        assertTrue(com.example.voice.VoiceInputManager.matchesWakeWord("jar vis", "jarvis"))
+        assertTrue(com.example.voice.VoiceInputManager.matchesWakeWord("hey jarvish", "jarvis"))
+        assertTrue(!com.example.voice.VoiceInputManager.matchesWakeWord("open youtube now", "jarvis"))
+        assertTrue(com.example.voice.VoiceInputManager.matchesWakeWord("ok alpha start", "alpha"))
+    }
 }

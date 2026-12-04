@@ -1,20 +1,25 @@
 package com.example.voice
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import androidx.core.content.ContextCompat
 import com.example.orb.JarvisRunState
 import com.example.orb.OrbStateBus
+import com.example.service.JarvisService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,6 +29,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -33,6 +39,7 @@ import org.vosk.android.RecognitionListener as VoskListener
 import org.vosk.android.SpeechService
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 
 class VoiceInputManager(
@@ -43,10 +50,16 @@ class VoiceInputManager(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val audioManager: AudioManager? =
         runCatching { context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }.getOrNull()
+    private val downloadClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .build()
 
     private var voskModel: Model? = null
     private var voskService: SpeechService? = null
     private var speechRecognizer: SpeechRecognizer? = null
+    private var voskStartJob: Job? = null
+    private var downloadJob: Job? = null
 
     private var wakeWord = "jarvis"
     private var followUpWindowUntilMs = 0L
@@ -56,6 +69,12 @@ class VoiceInputManager(
     private var mutedStreamsSaved = false
     private var savedNotifVol = -1
     private var savedSystemVol = -1
+
+    @Volatile
+    private var isWakingUp = false
+
+    @Volatile
+    private var lastWakeTriggerMs = 0L
 
     private val _isListeningEngineRunning = MutableStateFlow(false)
     val isListeningEngineRunning: StateFlow<Boolean> = _isListeningEngineRunning.asStateFlow()
@@ -67,11 +86,21 @@ class VoiceInputManager(
         wakeWord = word.lowercase().trim().ifBlank { "jarvis" }
     }
 
-    fun startAlwaysOnWakeWord(wake: String) {
+    fun enableWakeWordAfterCommand(wake: String) {
         setWakeWord(wake)
         _isListeningEngineRunning.value = true
+    }
+
+    fun startAlwaysOnWakeWord(wake: String) {
+        setWakeWord(wake)
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            OrbStateBus.setRunState(JarvisRunState.ERROR, "Mic permission required")
+            return
+        }
+        _isListeningEngineRunning.value = true
+        isWakingUp = false
         val modelDir = File(context.filesDir, "vosk/vosk-model-small-en-us-0.15")
-        if (modelDir.exists() && File(modelDir, "conf").exists()) {
+        if (isValidVoskModelDir(modelDir)) {
             startVoskWithModel(modelDir)
         } else {
             downloadVoskModelAsync(File(context.filesDir, "vosk")) { loadedDir ->
@@ -82,20 +111,32 @@ class VoiceInputManager(
         }
     }
 
-    fun wakeImmediatelyForCommand(followUpSeconds: Int = 25) {
-        stopVosk()
+    fun wakeImmediatelyForCommand(followUpSeconds: Int = 25, keepWakeArmedAfter: Boolean = false) {
+        if (keepWakeArmedAfter) {
+            _isListeningEngineRunning.value = true
+        }
+        isWakingUp = true
+        lastWakeTriggerMs = SystemClock.elapsedRealtime()
         vibrate40ms()
         OrbStateBus.setRunState(JarvisRunState.WAKE, "Sun raha hoon...")
         followUpWindowUntilMs = System.currentTimeMillis() + (followUpSeconds * 1000L)
-        mainHandler.postDelayed({
+
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                stopVoskInternal()
+            }
+            delay(80L)
+            isWakingUp = false
             startGoogleCommandRecognition()
-        }, 120L)
+        }
     }
 
     fun pauseForSpeech() {
-        stopVosk()
         stopGoogleRecognition()
         restoreBeepStreams()
+        scope.launch(Dispatchers.IO) {
+            stopVoskInternal()
+        }
     }
 
     fun resumeAfterSpeech(followUpSeconds: Int = 25) {
@@ -104,46 +145,86 @@ class VoiceInputManager(
             startGoogleCommandRecognition()
         } else {
             val modelDir = File(context.filesDir, "vosk/vosk-model-small-en-us-0.15")
-            if (modelDir.exists()) startVoskWithModel(modelDir)
-            else OrbStateBus.setRunState(JarvisRunState.IDLE)
+            if (isValidVoskModelDir(modelDir)) {
+                startVoskWithModel(modelDir)
+            } else {
+                startAlwaysOnWakeWord(wakeWord)
+            }
         }
     }
 
     fun stopAll() {
         _isListeningEngineRunning.value = false
+        isWakingUp = false
+        followUpWindowUntilMs = 0L
         partialStabilityJob?.cancel()
-        stopVosk()
+        voskStartJob?.cancel()
+        downloadJob?.cancel()
         stopGoogleRecognition()
         restoreBeepStreams()
-        OrbStateBus.setRunState(JarvisRunState.IDLE)
+        scope.launch(Dispatchers.IO) {
+            stopVoskInternal()
+        }
+        OrbStateBus.setRunState(JarvisRunState.IDLE, "Wake word OFF")
     }
 
+    private fun isValidVoskModelDir(dir: File): Boolean =
+        dir.exists() &&
+            File(dir, "conf/mfcc.conf").exists() &&
+            File(dir, "am/final.mdl").exists()
+
     private fun startVoskWithModel(modelDir: File) {
-        scope.launch(Dispatchers.IO) {
+        voskStartJob?.cancel()
+        voskStartJob = scope.launch(Dispatchers.IO) {
             try {
+                stopVoskInternal()
+                if (!_isListeningEngineRunning.value) return@launch
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    OrbStateBus.setRunState(JarvisRunState.ERROR, "Mic permission required")
+                    return@launch
+                }
+
                 if (voskModel == null) {
+                    OrbStateBus.setRunState(JarvisRunState.IDLE, "Loading wake engine...")
                     voskModel = Model(modelDir.absolutePath)
                 }
-                val grammar = "[\"$wakeWord\", \"hey $wakeWord\", \"ok $wakeWord\", \"[unk]\"]"
-                val rec = Recognizer(voskModel, 16000.0f, grammar)
+
+                // Open-vocabulary small English model avoids [unk] swallowing Indian-accent "Jarvis"
+                val rec = Recognizer(voskModel, 16000.0f)
                 val service = SpeechService(rec, 16000.0f)
                 voskService = service
                 service.startListening(object : VoskListener {
                     override fun onPartialResult(hypothesis: String?) {
                         checkWakeHypothesis(hypothesis)
                     }
+
                     override fun onResult(hypothesis: String?) {
                         checkWakeHypothesis(hypothesis)
                     }
+
                     override fun onFinalResult(hypothesis: String?) {
                         checkWakeHypothesis(hypothesis)
                     }
+
                     override fun onError(exception: Exception?) {
-                        OrbStateBus.setRunState(JarvisRunState.ERROR, "Mic/Vosk: ${exception?.message}")
+                        val msg = exception?.localizedMessage ?: "Mic busy"
+                        OrbStateBus.setRunState(JarvisRunState.ERROR, "Wake mic: $msg")
+                        if (_isListeningEngineRunning.value && !isWakingUp) {
+                            mainHandler.postDelayed({
+                                if (_isListeningEngineRunning.value && !isWakingUp) {
+                                    startAlwaysOnWakeWord(wakeWord)
+                                }
+                            }, 1800L)
+                        }
                     }
-                    override fun onTimeout() {}
+
+                    override fun onTimeout() {
+                        if (_isListeningEngineRunning.value && !isWakingUp) {
+                            startAlwaysOnWakeWord(wakeWord)
+                        }
+                    }
                 })
-                OrbStateBus.setRunState(JarvisRunState.IDLE, "Wake word '$wakeWord' ready")
+                OrbStateBus.setRunState(JarvisRunState.IDLE, "Wake '$wakeWord' ON — bolo '$wakeWord'")
             } catch (e: Exception) {
                 OrbStateBus.setRunState(JarvisRunState.ERROR, "Vosk init fail: ${e.message}")
             }
@@ -151,24 +232,35 @@ class VoiceInputManager(
     }
 
     private fun checkWakeHypothesis(jsonStr: String?) {
-        if (jsonStr.isNullOrBlank()) return
+        if (jsonStr.isNullOrBlank() || isWakingUp || !_isListeningEngineRunning.value) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastWakeTriggerMs < 2000L) return
+
         val text = runCatching {
             val obj = JSONObject(jsonStr)
             obj.optString("partial").ifBlank { obj.optString("text") }
-        }.getOrDefault("").lowercase()
+        }.getOrDefault("")
 
-        if (text.contains(wakeWord)) {
-            mainHandler.post { wakeImmediatelyForCommand() }
+        if (matchesWakeWord(text, wakeWord)) {
+            isWakingUp = true
+            lastWakeTriggerMs = now
+            mainHandler.post {
+                if (!JarvisService.isRunning) {
+                    runCatching { JarvisService.start(context) }
+                }
+                wakeImmediatelyForCommand(keepWakeArmedAfter = true)
+            }
         }
     }
 
-    private fun stopVosk() {
+    private fun stopVoskInternal() {
+        val srv = voskService
+        voskService = null
         try {
-            voskService?.stop()
-            voskService?.shutdown()
+            srv?.stop()
+            srv?.shutdown()
         } catch (_: Exception) {
         }
-        voskService = null
     }
 
     private fun startGoogleCommandRecognition() {
@@ -190,31 +282,40 @@ class VoiceInputManager(
             override fun onReadyForSpeech(params: Bundle?) {
                 OrbStateBus.setRunState(JarvisRunState.LISTENING, "Sun raha hoon...")
             }
+
             override fun onBeginningOfSpeech() {}
+
             override fun onRmsChanged(rmsdB: Float) {
                 val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
                 OrbStateBus.setAudioLevel(normalized)
             }
+
             override fun onBufferReceived(buffer: ByteArray?) {}
+
             override fun onEndOfSpeech() {
                 OrbStateBus.setAudioLevel(0f)
             }
+
             override fun onError(error: Int) {
                 partialStabilityJob?.cancel()
                 restoreBeepStreams()
                 OrbStateBus.setAudioLevel(0f)
                 if (_isListeningEngineRunning.value && System.currentTimeMillis() < followUpWindowUntilMs) {
-                    // Follow-up window timed out silently -> return to wake word listening
                     if (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || error == SpeechRecognizer.ERROR_NO_MATCH) {
                         followUpWindowUntilMs = 0L
                         resumeAfterSpeech()
                     } else {
                         OrbStateBus.setRunState(JarvisRunState.ERROR, "MIC err $error")
+                        mainHandler.postDelayed({
+                            followUpWindowUntilMs = 0L
+                            resumeAfterSpeech()
+                        }, 1000L)
                     }
                 } else {
                     resumeAfterSpeech()
                 }
             }
+
             override fun onResults(results: Bundle?) {
                 partialStabilityJob?.cancel()
                 restoreBeepStreams()
@@ -227,11 +328,12 @@ class VoiceInputManager(
                     resumeAfterSpeech()
                 }
             }
+
             override fun onPartialResults(partialResults: Bundle?) {
                 val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
                 if (partial.isNotBlank() && partial != lastPartialText) {
                     lastPartialText = partial
-                    val now = android.os.SystemClock.elapsedRealtime()
+                    val now = SystemClock.elapsedRealtime()
                     if (now - lastTranscriptEmitMs >= 140L) {
                         lastTranscriptEmitMs = now
                         OrbStateBus.setTranscript(partial)
@@ -250,6 +352,7 @@ class VoiceInputManager(
                     }
                 }
             }
+
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
 
@@ -318,18 +421,23 @@ class VoiceInputManager(
     }
 
     private fun downloadVoskModelAsync(targetBaseDir: File, onDone: (File?) -> Unit) {
-        scope.launch(Dispatchers.IO) {
+        if (downloadJob?.isActive == true) return
+        downloadJob = scope.launch(Dispatchers.IO) {
             try {
                 _voskDownloadProgress.value = "Downloading wake model..."
                 OrbStateBus.setRunState(JarvisRunState.IDLE, "Downloading offline wake model...")
                 targetBaseDir.mkdirs()
                 val zipFile = File(targetBaseDir, "vosk-en.zip")
+                val tempExtractDir = File(targetBaseDir, "vosk-tmp")
+                if (tempExtractDir.exists()) tempExtractDir.deleteRecursively()
+
                 val req = Request.Builder()
                     .url("https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip")
                     .build()
-                OkHttpClient().newCall(req).execute().use { resp ->
+                downloadClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         _voskDownloadProgress.value = null
+                        OrbStateBus.setRunState(JarvisRunState.ERROR, "Wake download HTTP ${resp.code}")
                         onDone(null)
                         return@launch
                     }
@@ -355,7 +463,7 @@ class VoiceInputManager(
                 ZipInputStream(zipFile.inputStream()).use { zis ->
                     var entry = zis.nextEntry
                     while (entry != null) {
-                        val outFile = File(targetBaseDir, entry.name)
+                        val outFile = File(tempExtractDir, entry.name)
                         if (entry.isDirectory) {
                             outFile.mkdirs()
                         } else {
@@ -367,13 +475,79 @@ class VoiceInputManager(
                     }
                 }
                 zipFile.delete()
-                _voskDownloadProgress.value = null
-                onDone(File(targetBaseDir, "vosk-model-small-en-us-0.15"))
+
+                val extracted = File(tempExtractDir, "vosk-model-small-en-us-0.15")
+                val finalDir = File(targetBaseDir, "vosk-model-small-en-us-0.15")
+                if (isValidVoskModelDir(extracted)) {
+                    if (finalDir.exists()) finalDir.deleteRecursively()
+                    extracted.renameTo(finalDir)
+                    tempExtractDir.deleteRecursively()
+                    _voskDownloadProgress.value = null
+                    onDone(finalDir)
+                } else {
+                    tempExtractDir.deleteRecursively()
+                    _voskDownloadProgress.value = null
+                    OrbStateBus.setRunState(JarvisRunState.ERROR, "Wake model extract incomplete")
+                    onDone(null)
+                }
             } catch (e: Exception) {
                 _voskDownloadProgress.value = null
                 OrbStateBus.setRunState(JarvisRunState.ERROR, "Wake download fail: ${e.message}")
                 onDone(null)
             }
+        }
+    }
+
+    companion object {
+        private val JARVIS_PHONETIC_VARIANTS = setOf(
+            "jarvis", "jervis", "jar vis", "jarvish", "jarves", "javis",
+            "garvis", "charvis", "harvis", "darvis", "jargis", "jar this", "jar was", "jar is"
+        )
+
+        fun matchesWakeWord(transcript: String, configuredWakeWord: String): Boolean {
+            val clean = transcript.lowercase()
+                .replace(Regex("[^a-z0-9\\s]"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (clean.isBlank()) return false
+
+            val target = configuredWakeWord.lowercase().trim().ifBlank { "jarvis" }
+            if (clean.contains(target)) return true
+
+            if (target == "jarvis") {
+                if (JARVIS_PHONETIC_VARIANTS.any { clean.contains(it) }) return true
+                val words = clean.split(' ')
+                if (words.any { w ->
+                        w.length in 5..8 &&
+                            (w.startsWith('j') || w.startsWith('g') || w.startsWith('c')) &&
+                            editDistance(w, "jarvis") <= 2
+                    }
+                ) {
+                    return true
+                }
+            } else if (target.length >= 4) {
+                val words = clean.split(' ')
+                val maxDist = if (target.length >= 6) 2 else 1
+                if (words.any { w -> editDistance(w, target) <= maxDist }) return true
+            }
+            return false
+        }
+
+        private fun editDistance(a: String, b: String): Int {
+            val dp = Array(a.length + 1) { IntArray(b.length + 1) }
+            for (i in 0..a.length) dp[i][0] = i
+            for (j in 0..b.length) dp[0][j] = j
+            for (i in 1..a.length) {
+                for (j in 1..b.length) {
+                    val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                    dp[i][j] = minOf(
+                        dp[i - 1][j] + 1,
+                        dp[i][j - 1] + 1,
+                        dp[i - 1][j - 1] + cost
+                    )
+                }
+            }
+            return dp[a.length][b.length]
         }
     }
 }

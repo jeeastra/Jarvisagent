@@ -119,6 +119,9 @@ class MainActivity : ComponentActivity() {
 fun JarvisRootShell(viewModel: JarvisViewModel) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val config by viewModel.config.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        viewModel.ensureWakeWordAutoStartedIfPermitted()
+    }
     var pendingMicAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val micPermLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         contract = androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
@@ -309,7 +312,7 @@ fun JarvisRootShell(viewModel: JarvisViewModel) {
                                 config = config,
                                 liveScreen = liveScreen,
                                 messages = messages,
-                                isRunning = JarvisService.isRunning || isListeningActive,
+                                isRunning = isListeningActive,
                                 isTraining = isTraining,
                                 voskProgress = voskProgress,
                                 onOrbTap = {
@@ -317,7 +320,7 @@ fun JarvisRootShell(viewModel: JarvisViewModel) {
                                     else ensureMicThen { viewModel.onOrbTapped() }
                                 },
                                 onToggleStartStop = {
-                                    if (JarvisService.isRunning || isListeningActive) {
+                                    if (isListeningActive) {
                                         viewModel.toggleAssistantService()
                                     } else {
                                         ensureMicThen { viewModel.toggleAssistantService() }
