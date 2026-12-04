@@ -210,8 +210,6 @@ private class JarvisFloatingOrbView(context: Context) : View(context) {
     private var settings = OverlaySettings()
     private var snapshot = OrbSnapshot()
     private var startNs = System.nanoTime()
-    private var lastFlipCheckMs = 0L
-    private var flipAlt = false
     private var running = true
 
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -222,9 +220,6 @@ private class JarvisFloatingOrbView(context: Context) : View(context) {
         style = Paint.Style.FILL
     }
     private val backingPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val emojiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textAlign = Paint.Align.CENTER
-    }
 
     private val arcRect = RectF()
     private val barRect = RectF()
@@ -248,13 +243,6 @@ private class JarvisFloatingOrbView(context: Context) : View(context) {
 
         val nowNs = System.nanoTime()
         val elapsedSec = (nowNs - startNs) / 1_000_000_000f
-        val nowMs = System.currentTimeMillis()
-        if (snapshot.situation.secondaryEmoji != null && nowMs - lastFlipCheckMs > 700L) {
-            lastFlipCheckMs = nowMs
-            flipAlt = !flipAlt
-        } else if (snapshot.situation.secondaryEmoji == null) {
-            flipAlt = false
-        }
 
         val w = width.toFloat()
         val h = height.toFloat()
@@ -389,31 +377,14 @@ private class JarvisFloatingOrbView(context: Context) : View(context) {
         strokePaint.color = withAlpha(hudWhite, 245)
         canvas.drawCircle(cx, cy, coreR, strokePaint)
 
-        val emoji = if (settings.showEmoji) {
-            snapshot.customEmojiOverride ?: if (flipAlt && snapshot.situation.secondaryEmoji != null) {
-                snapshot.situation.secondaryEmoji!!
-            } else {
-                snapshot.situation.primaryEmoji
-            }
-        } else ""
-
         val barW = (coreR * 0.17f).coerceAtLeast(2f)
         val barSpacing = coreR * 0.24f
-        val barH = coreR * (if (emoji.isBlank()) 0.72f else 0.54f) * (1f + audioLevel * 0.3f)
-        fillPaint.color = withAlpha(hudWhite, if (emoji.isBlank()) 245 else 64)
+        val barH = coreR * 0.72f * (1f + audioLevel * 0.3f)
+        fillPaint.color = withAlpha(hudWhite, 245)
         barRect.set(cx - barSpacing - barW * 0.5f, cy - barH * 0.5f, cx - barSpacing + barW * 0.5f, cy + barH * 0.5f)
         canvas.drawRoundRect(barRect, barW * 0.45f, barW * 0.45f, fillPaint)
         barRect.set(cx + barSpacing - barW * 0.5f, cy - barH * 0.5f, cx + barSpacing + barW * 0.5f, cy + barH * 0.5f)
         canvas.drawRoundRect(barRect, barW * 0.45f, barW * 0.45f, fillPaint)
-
-        // 6. Centered situation-aware expression / action emoji
-        if (emoji.isNotBlank()) {
-            val pulse = 1f + 0.07f * sin(elapsedSec * 4.5f)
-            emojiPaint.textSize = r * 0.58f * settings.emojiScale * pulse
-            val fm = emojiPaint.fontMetrics
-            val textY = cy - (fm.ascent + fm.descent) / 2f
-            canvas.drawText(emoji, cx, textY, emojiPaint)
-        }
 
         postInvalidateDelayed(33L)
     }

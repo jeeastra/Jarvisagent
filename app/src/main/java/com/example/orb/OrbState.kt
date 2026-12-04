@@ -18,95 +18,82 @@ enum class JarvisRunState(val label: String) {
 }
 
 /**
- * 68 situation-aware expression & action emojis displayed inside the main & floating orb.
+ * Situation states for orb animation speed/status (no emojis).
  */
-enum class SituationMood(val primaryEmoji: String, val secondaryEmoji: String? = null) {
-    // Core states
-    IDLE_DAY(""),
-    IDLE_NIGHT("🌙"),
-    WAKE("✨"),
-    LISTENING("👂"),
-    THINKING("⏳", "🧠"),
-    SPEAKING("🗣️"),
-    TRAINING_WATCH("👀", "🎓"),
-    TRAINING_SAVED("🎓", "✅"),
-
-    // Facial expressions & human reactions (26)
-    HAPPY("😄"),
-    JOY_LAUGH("😂"),
-    EXCITED("🤩"),
-    LOVE_WARM("🥰"),
-    CURIOUS("🤔"),
-    COOL("😎"),
-    PROUD("🥳"),
-    EMPATHETIC("🥺"),
-    SAD_COMFORT("😢"),
-    PLAYFUL("😜"),
-    WINK("😉"),
-    FOCUSED("🧐"),
-    SURPRISED("😲"),
-    MIND_BLOWN("🤯"),
-    CAUTION("😬"),
-    SHOCKED("😵"),
-    SLEEPY("😴"),
-    RELIEVED("😌"),
-    DETERMINED("😤"),
-    SHY_SWEET("😊"),
-    SALUTE("🫡"),
-    NERD_STUDY("🤓"),
-    GRATEFUL("🙏"),
-    THUMBS_UP("👍"),
-    CLAP("👏"),
-    FIRE_HYPE("🔥"),
-
-    // Phone control & automation (7)
-    PHONE_AGENT("🤖"),
-    OPEN_APP("🚀"),
-    TAP("👆"),
-    TYPE("⌨️"),
-    SCROLL("📜"),
-    CLIPBOARD("📋"),
-    SETTINGS_GEAR("⚙️"),
-
-    // Communication & reminders (6)
-    NOTIFICATION("🔔"),
-    CHAT_MSG("💬"),
-    CALL("📞"),
-    ALARM_TIMER("⏰"),
-    CALENDAR("📅"),
-    SOS_SIREN("🆘"),
-
-    // Media, creator & coding (11)
-    MUSIC("🎵"),
-    VISION("👁️"),
-    CAMERA("📸"),
-    SEARCH("🔍"),
-    NEWS("📰"),
-    WEATHER("🌦️"),
-    CODE("💻"),
-    DESIGN("🎨"),
-    YOUTUBE("▶️"),
-    GITHUB_COMMIT("🐙"),
-    GITHUB_BUILD("🔨"),
-
-    // Monitoring, system & daily life (11)
-    MONITOR_ALERT("🚨"),
-    BATTERY("🔋"),
-    CHARGING("⚡"),
-    TEMPERATURE("🌡️"),
-    STORAGE("💾"),
-    STEALTH("🤫"),
-    FINANCE("💰"),
-    FITNESS("💪"),
-    FOOD("🍕"),
-    TRAVEL("🧭"),
-    GAME("🎮"),
-    SHOPPING("🛒"),
-    MORNING_SUN("☀️"),
-
-    // Outcomes
-    ERROR("⚠️"),
-    SUCCESS("✅")
+enum class SituationMood {
+    IDLE_DAY,
+    IDLE_NIGHT,
+    WAKE,
+    LISTENING,
+    THINKING,
+    SPEAKING,
+    TRAINING_WATCH,
+    TRAINING_SAVED,
+    HAPPY,
+    JOY_LAUGH,
+    EXCITED,
+    LOVE_WARM,
+    CURIOUS,
+    COOL,
+    PROUD,
+    EMPATHETIC,
+    SAD_COMFORT,
+    PLAYFUL,
+    WINK,
+    FOCUSED,
+    SURPRISED,
+    MIND_BLOWN,
+    CAUTION,
+    SHOCKED,
+    SLEEPY,
+    RELIEVED,
+    DETERMINED,
+    SHY_SWEET,
+    SALUTE,
+    NERD_STUDY,
+    GRATEFUL,
+    THUMBS_UP,
+    CLAP,
+    FIRE_HYPE,
+    PHONE_AGENT,
+    OPEN_APP,
+    TAP,
+    TYPE,
+    SCROLL,
+    CLIPBOARD,
+    SETTINGS_GEAR,
+    NOTIFICATION,
+    CHAT_MSG,
+    CALL,
+    ALARM_TIMER,
+    CALENDAR,
+    SOS_SIREN,
+    MUSIC,
+    VISION,
+    CAMERA,
+    SEARCH,
+    NEWS,
+    WEATHER,
+    CODE,
+    DESIGN,
+    YOUTUBE,
+    GITHUB_COMMIT,
+    GITHUB_BUILD,
+    MONITOR_ALERT,
+    BATTERY,
+    CHARGING,
+    TEMPERATURE,
+    STORAGE,
+    STEALTH,
+    FINANCE,
+    FITNESS,
+    FOOD,
+    TRAVEL,
+    GAME,
+    SHOPPING,
+    MORNING_SUN,
+    ERROR,
+    SUCCESS
 }
 
 data class OverlaySettings(
@@ -118,15 +105,12 @@ data class OverlaySettings(
     val positionPreset: String = "TOP_RIGHT",
     val offsetXFraction: Float = 0.82f,
     val offsetYFraction: Float = 0.14f,
-    val showEmoji: Boolean = true,
-    val emojiScale: Float = 1.0f,
     val pulseSpeed: Float = 1.0f
 )
 
 data class OrbSnapshot(
     val runState: JarvisRunState = JarvisRunState.IDLE,
     val situation: SituationMood = SituationMood.IDLE_DAY,
-    val customEmojiOverride: String? = null,
     val audioLevel: Float = 0f,
     val statusDetail: String = "Ready",
     val liveTranscript: String = "",
@@ -160,17 +144,15 @@ object OrbStateBus {
             it.copy(
                 runState = runState,
                 situation = defaultMood,
-                customEmojiOverride = null,
                 statusDetail = detail
             )
         }
     }
 
-    fun setSituation(mood: SituationMood, customEmoji: String? = null, detail: String? = null) {
+    fun setSituation(mood: SituationMood, detail: String? = null) {
         _state.update { current ->
             current.copy(
                 situation = mood,
-                customEmojiOverride = customEmoji,
                 statusDetail = detail ?: current.statusDetail
             )
         }
@@ -198,7 +180,7 @@ object OrbStateBus {
         _overlaySettings.value = settings
     }
 
-    fun resolveEmojiForTextSituation(text: String, isUser: Boolean = false): SituationMood {
+    fun resolveSituationMood(text: String, isUser: Boolean = false): SituationMood {
         val lower = text.lowercase()
         return when {
             lower.containsAny("sos", "bachao", "emergency") -> SituationMood.SOS_SIREN

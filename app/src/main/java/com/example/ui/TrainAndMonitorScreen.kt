@@ -239,7 +239,7 @@ fun TrainAndMonitorScreen(
                             )
                             if (task.avgDurationMs > 0) {
                                 Text(
-                                    text = "⚡ Avg replay: ${task.avgDurationMs}ms (${task.runCount} runs)",
+                                    text = "AVG REPLAY: ${task.avgDurationMs}ms (${task.runCount} runs)",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = JarvisSuccess
                                 )
@@ -272,9 +272,9 @@ fun TrainAndMonitorScreen(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("PHONE HEALTH & USAGE MONITOR", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("🔋 ${phoneHealth.batteryPercent}% ${if (phoneHealth.isCharging) "(Charging)" else ""}", color = JarvisTextPrimary, style = MaterialTheme.typography.bodyMedium)
-                        Text("🌡️ ${phoneHealth.batteryTempC}°C", color = if (phoneHealth.batteryTempC >= 42f) JarvisDanger else JarvisTextPrimary, style = MaterialTheme.typography.bodyMedium)
-                        Text("💾 ${"%.1f".format(phoneHealth.freeStorageGb)} GB free", color = JarvisTextPrimary, style = MaterialTheme.typography.bodyMedium)
+                        Text("BAT ${phoneHealth.batteryPercent}% ${if (phoneHealth.isCharging) "(CHG)" else ""}", color = JarvisTextPrimary, style = MaterialTheme.typography.bodyMedium)
+                        Text("TEMP ${phoneHealth.batteryTempC}°C", color = if (phoneHealth.batteryTempC >= 42f) JarvisDanger else JarvisTextPrimary, style = MaterialTheme.typography.bodyMedium)
+                        Text("FREE ${"%.1f".format(phoneHealth.freeStorageGb)} GB", color = JarvisTextPrimary, style = MaterialTheme.typography.bodyMedium)
                     }
                     Text(
                         text = if (phoneHealth.usagePermissionGranted) "Screen Time Today: ${phoneHealth.totalScreenMinutesToday} min"

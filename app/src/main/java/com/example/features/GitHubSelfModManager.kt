@@ -116,7 +116,7 @@ class GitHubSelfModManager(
             dao.insertActivityLog(
                 ActivityLogEntity(
                     category = "GITHUB",
-                    emoji = "🐙",
+                    emoji = "",
                     summary = "Committed to $repo ($targetBranch): ${instruction.take(50)}"
                 )
             )

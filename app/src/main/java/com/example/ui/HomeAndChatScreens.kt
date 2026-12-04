@@ -155,7 +155,7 @@ fun HomeScreen(
 
         // Status Line & Vosk Progress
         Text(
-            text = "${orbState.runState.label}  ${orbState.situation.primaryEmoji}  •  ${voskProgress ?: orbState.statusDetail}",
+            text = "${orbState.runState.label}  •  ${voskProgress ?: orbState.statusDetail}",
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.primary,
             maxLines = 1,
@@ -398,31 +398,24 @@ fun ChatBubbleCard(msg: ChatMessageEntity) {
         colors = CardDefaults.cardColors(containerColor = JarvisSurface),
         border = BorderStroke(1.dp, borderColor)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
         ) {
-            if (msg.emoji.isNotBlank()) {
-                Text(text = msg.emoji, fontSize = 16.sp)
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = when {
-                        isUser -> "YOU"
-                        isWarning -> "ALERT"
-                        else -> "SAIM"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = borderColor
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = msg.text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = JarvisTextPrimary
-                )
-            }
+            Text(
+                text = when {
+                    isUser -> "YOU"
+                    isWarning -> "ALERT"
+                    else -> "SAIM"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = borderColor
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = msg.text,
+                style = MaterialTheme.typography.bodyMedium,
+                color = JarvisTextPrimary
+            )
         }
     }
 }

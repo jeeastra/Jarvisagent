@@ -28,6 +28,7 @@ import org.json.JSONObject
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 data class VoiceTestResult(
     val ok: Boolean,
@@ -41,15 +42,18 @@ class VoiceOutputManager(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val client = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
         .build()
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
 
+    private val activeUtterances = AtomicInteger(0)
     private var androidTts: TextToSpeech? = null
     private var ttsReady = false
+    private var ttsSupportsEnIn = false
+    private var ttsSupportsHiIn = false
     private var mediaPlayer: MediaPlayer? = null
     private val sentenceQueue = Channel<Job>(Channel.UNLIMITED)
     private var lastWarningShown = false
@@ -70,9 +74,18 @@ class VoiceOutputManager(
         try {
             androidTts = TextToSpeech(context.applicationContext) { status ->
                 if (status == TextToSpeech.SUCCESS) {
-                    val res = androidTts?.setLanguage(Locale("hi", "IN"))
+                    val enRes = androidTts?.isLanguageAvailable(Locale("en", "IN")) ?: TextToSpeech.LANG_NOT_SUPPORTED
+                    val hiRes = androidTts?.isLanguageAvailable(Locale("hi", "IN")) ?: TextToSpeech.LANG_NOT_SUPPORTED
+                    ttsSupportsEnIn = enRes >= TextToSpeech.LANG_AVAILABLE
+                    ttsSupportsHiIn = hiRes >= TextToSpeech.LANG_AVAILABLE
+                    val defaultLocale = when {
+                        ttsSupportsEnIn -> Locale("en", "IN")
+                        ttsSupportsHiIn -> Locale("hi", "IN")
+                        else -> Locale.US
+                    }
+                    val res = androidTts?.setLanguage(defaultLocale)
                     ttsReady = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
-                    androidTts?.setSpeechRate(1.08f)
+                    androidTts?.setSpeechRate(1.02f)
                 }
             }
         } catch (_: Throwable) {
@@ -112,6 +125,9 @@ class VoiceOutputManager(
         val clean = sanitizeForSpeech(text)
         if (clean.isBlank()) return
 
+        activeUtterances.incrementAndGet()
+        _isSpeaking.value = true
+
         val cfg = latestConfig
         val secrets = configStore.getSecrets()
         val voiceId = cleanVoiceId(activeVoiceIdOverride?.takeIf { it.isNotBlank() } ?: cfg.elevenLabsVoiceId)
@@ -137,23 +153,29 @@ class VoiceOutputManager(
                     } else {
                         if (!lastWarningShown) {
                             lastWarningShown = true
-                            onWarningMessage("⚠️ ElevenLabs fail ($errMsg) — Android fallback voice use ho rahi hai.")
+                            onWarningMessage("ElevenLabs fail ($errMsg) — Android fallback voice use ho rahi hai.")
                         }
                     }
                 } else if (!lastWarningShown) {
                     lastWarningShown = true
-                    onWarningMessage("⚠️ ElevenLabs Voice ID / Key set nahi hai — Android fallback voice active hai.")
+                    onWarningMessage("ElevenLabs Voice ID / Key set nahi hai — Android fallback voice active hai.")
                 }
                 speakAndroidTts(clean)
             } finally {
                 OrbStateBus.setAudioLevel(0f)
-                if (sentenceQueue.isEmpty) {
+                val remaining = activeUtterances.decrementAndGet().coerceAtLeast(0)
+                if (remaining == 0) {
+                    activeUtterances.set(0)
                     _isSpeaking.value = false
                     OrbStateBus.setRunState(JarvisRunState.IDLE)
                 }
             }
         }
-        sentenceQueue.trySend(playJob)
+        val sent = sentenceQueue.trySend(playJob)
+        if (!sent.isSuccess) {
+            val remaining = activeUtterances.decrementAndGet().coerceAtLeast(0)
+            if (remaining == 0) _isSpeaking.value = false
+        }
     }
 
     fun stopSpeaking() {
@@ -170,6 +192,7 @@ class VoiceOutputManager(
         while (sentenceQueue.tryReceive().isSuccess) {
             // drain pending sentences
         }
+        activeUtterances.set(0)
         _isSpeaking.value = false
         OrbStateBus.setAudioLevel(0f)
         OrbStateBus.setRunState(JarvisRunState.IDLE)
@@ -200,7 +223,6 @@ class VoiceOutputManager(
         }
         lastWarningShown = false
         activeVoiceIdOverride = cleanVoice
-        // Use natural Latin text so English/global ElevenLabs voices keep their authentic timbre
         val (file, error) = fetchElevenLabsAudio("Hello! Haan yaar, meri voice bilkul ready hai.", cleanVoice, cleanKey)
         if (file != null) {
             lastWarningShown = false
@@ -257,24 +279,23 @@ class VoiceOutputManager(
         if (cleanKey.isBlank() || cleanVoice.isBlank()) {
             return null to "API Key ya Voice ID khaali hai"
         }
-        // Try eleven_multilingual_v2 without forced voice_settings or language_code so native ElevenLabs voice timbre stays intact
+        // Use ultra-fast eleven_flash_v2_5 (~75ms) with latency optimization while keeping authentic Voice ID timbre
         val firstAttempt = callTtsEndpoint(
             text = text,
             voiceId = cleanVoice,
             apiKey = cleanKey,
-            modelId = "eleven_multilingual_v2",
+            modelId = "eleven_flash_v2_5",
             outputFormat = "mp3_44100_128"
         )
         if (firstAttempt.first != null) return firstAttempt
 
         val errLower = firstAttempt.second.orEmpty().lowercase()
-        // Fallback to eleven_flash_v2_5 or standard bitrate if plan/voice requires it
-        if ("400" in errLower || "403" in errLower || "422" in errLower || "model" in errLower || "format" in errLower) {
+        if ("400" in errLower || "403" in errLower || "404" in errLower || "422" in errLower || "model" in errLower || "format" in errLower) {
             val fallbackAttempt = callTtsEndpoint(
                 text = text,
                 voiceId = cleanVoice,
                 apiKey = cleanKey,
-                modelId = "eleven_flash_v2_5",
+                modelId = "eleven_multilingual_v2",
                 outputFormat = "mp3_22050_32"
             )
             if (fallbackAttempt.first != null) return fallbackAttempt
@@ -290,11 +311,10 @@ class VoiceOutputManager(
         outputFormat: String
     ): Pair<File?, String?> {
         return try {
-            val url = "https://api.elevenlabs.io/v1/text-to-speech/$voiceId?output_format=$outputFormat"
+            val url = "https://api.elevenlabs.io/v1/text-to-speech/$voiceId?output_format=$outputFormat&optimize_streaming_latency=3"
             val bodyJson = JSONObject().apply {
                 put("text", text)
                 put("model_id", modelId)
-                // Deliberately omit voice_settings & language_code so ElevenLabs preserves the exact Voice ID sound
             }
             val req = Request.Builder()
                 .url(url)
@@ -377,6 +397,12 @@ class VoiceOutputManager(
 
     private suspend fun speakAndroidTts(text: String) {
         if (!ttsReady || androidTts == null) return
+        val hasDevanagari = text.any { it in '\u0900'..'\u097F' }
+        if (hasDevanagari && ttsSupportsHiIn) {
+            androidTts?.language = Locale("hi", "IN")
+        } else if (!hasDevanagari && ttsSupportsEnIn) {
+            androidTts?.language = Locale("en", "IN")
+        }
         val done = CompletableDeferred<Unit>()
         val id = "utt_${System.nanoTime()}"
         try {
@@ -403,6 +429,7 @@ class VoiceOutputManager(
             .replace(Regex("->|<-|=>|<==>|-->|→|←"), " ")
             .replace(Regex("[{}\\[\\]<>()\\\\]"), " ")
             .replace(Regex("[*_`#~|]"), " ")
+            .replace('_', ' ')
             .replace(Regex("https?://\\S+"), "link")
         val sb = StringBuilder(noMarkdown.length)
         var i = 0
@@ -410,15 +437,64 @@ class VoiceOutputManager(
             val cp = noMarkdown.codePointAt(i)
             val charCount = Character.charCount(cp)
             val isEmojiOrSymbol = cp >= 0x1F000 ||
+                (cp in 0x2300..0x23FF) ||
                 (cp in 0x2600..0x27BF) ||
                 cp == 0xFE0F ||
-                cp == 0x200D
+                cp == 0x200D ||
+                cp == 0x20E3
             if (!isEmojiOrSymbol) {
                 sb.appendCodePoint(cp)
             }
             i += charCount
         }
-        return sb.toString().replace(Regex("\\s+"), " ").trim()
+        val stripped = sb.toString().replace(Regex("\\s+"), " ").trim()
+        return normalizeForPronunciation(stripped)
+    }
+
+    companion object {
+        fun normalizeForPronunciation(input: String): String {
+            if (input.isBlank()) return ""
+            var text = input
+                .replace(Regex("(?i)j\\.?a\\.?r\\.?v\\.?i\\.?s\\.?"), "Jarvis")
+                .replace(Regex("\\bSAIM\\b"), "Saim")
+                .replace(Regex("(?i)\\bsaim\\b"), "Saim")
+                .replace(Regex("(\\d+(?:\\.\\d+)?)\\s*%"), "$1 percent")
+                .replace(Regex("(\\d+(?:\\.\\d+)?)\\s*°\\s*C\\b", RegexOption.IGNORE_CASE), "$1 degree celsius")
+                .replace("°", " degree ")
+                .replace(Regex("(\\d+)\\s*hrs?\\b", RegexOption.IGNORE_CASE), "$1 hour")
+                .replace(Regex("(\\d+)\\s*mins?\\b", RegexOption.IGNORE_CASE), "$1 minute")
+                .replace(Regex("(\\d+)\\s*secs?\\b", RegexOption.IGNORE_CASE), "$1 second")
+                .replace(Regex("(\\d+(?:\\.\\d+)?)\\s*GB\\b"), "$1 G B")
+                .replace(Regex("(\\d+(?:\\.\\d+)?)\\s*MB\\b"), "$1 M B")
+                .replace(Regex("\\bOK\\b"), "okay")
+                .replace(Regex("\\bDND\\b"), "Do Not Disturb")
+                .replace(Regex("(?<=\\p{L})/(?=\\p{L})"), " ")
+
+            val hasDevanagari = text.any { it in '\u0900'..'\u097F' }
+            if (!hasDevanagari) {
+                text = text
+                    .replace(Regex("\\bkr\\b"), "kar")
+                    .replace(Regex("\\bkrna\\b"), "karna")
+                    .replace(Regex("\\bkrne\\b"), "karne")
+                    .replace(Regex("\\bkrte\\b"), "karte")
+                    .replace(Regex("\\bkro\\b"), "karo")
+                    .replace(Regex("\\brha\\b"), "raha")
+                    .replace(Regex("\\brhi\\b"), "rahi")
+                    .replace(Regex("\\brhe\\b"), "rahe")
+                    .replace(Regex("\\bmne\\b"), "maine")
+                    .replace(Regex("\\bbta\\b"), "bata")
+                    .replace(Regex("\\bbtao\\b"), "batao")
+                    .replace(Regex("\\bnhi\\b"), "nahi")
+                    .replace(Regex("\\bmtlb\\b"), "matlab")
+                    .replace(Regex("\\bhoon\\b", RegexOption.IGNORE_CASE), "hu")
+                    .replace(Regex("\\bkarun\\b", RegexOption.IGNORE_CASE), "karu")
+                    .replace(Regex("\\bjaun\\b", RegexOption.IGNORE_CASE), "jau")
+                    .replace(Regex("\\bdekhun\\b", RegexOption.IGNORE_CASE), "dekhu")
+                    .replace(Regex("\\bmein\\b", RegexOption.IGNORE_CASE), "may")
+                    .replace(Regex("\\bhain\\b", RegexOption.IGNORE_CASE), "hai")
+            }
+            return text.replace(Regex("\\s+"), " ").trim()
+        }
     }
 
     fun shutdown() {

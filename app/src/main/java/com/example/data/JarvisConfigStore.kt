@@ -96,8 +96,6 @@ class JarvisConfigStore(context: Context) {
         val OVERLAY_PRESET = stringPreferencesKey("overlay_preset")
         val OVERLAY_X = floatPreferencesKey("overlay_x")
         val OVERLAY_Y = floatPreferencesKey("overlay_y")
-        val OVERLAY_EMOJI = booleanPreferencesKey("overlay_emoji")
-        val OVERLAY_EMOJI_SCALE = floatPreferencesKey("overlay_emoji_scale")
         val OVERLAY_PULSE_SPEED = floatPreferencesKey("overlay_pulse_speed")
         val VOICE_ID = stringPreferencesKey("eleven_voice_id")
         val VOICE_STATUS = stringPreferencesKey("eleven_voice_status")
@@ -156,8 +154,6 @@ class JarvisConfigStore(context: Context) {
                 positionPreset = p[Keys.OVERLAY_PRESET] ?: "TOP_RIGHT",
                 offsetXFraction = p[Keys.OVERLAY_X] ?: 0.82f,
                 offsetYFraction = p[Keys.OVERLAY_Y] ?: 0.14f,
-                showEmoji = p[Keys.OVERLAY_EMOJI] ?: true,
-                emojiScale = p[Keys.OVERLAY_EMOJI_SCALE] ?: 1.0f,
                 pulseSpeed = p[Keys.OVERLAY_PULSE_SPEED] ?: 1.0f
             ),
             elevenLabsVoiceId = p[Keys.VOICE_ID] ?: "",
@@ -212,8 +208,6 @@ class JarvisConfigStore(context: Context) {
             p[Keys.OVERLAY_PRESET] = updated.overlay.positionPreset
             p[Keys.OVERLAY_X] = updated.overlay.offsetXFraction
             p[Keys.OVERLAY_Y] = updated.overlay.offsetYFraction
-            p[Keys.OVERLAY_EMOJI] = updated.overlay.showEmoji
-            p[Keys.OVERLAY_EMOJI_SCALE] = updated.overlay.emojiScale
             p[Keys.OVERLAY_PULSE_SPEED] = updated.overlay.pulseSpeed
             p[Keys.VOICE_ID] = updated.elevenLabsVoiceId.trim()
             p[Keys.VOICE_STATUS] = updated.elevenLabsVoiceStatus

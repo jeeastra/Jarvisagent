@@ -12,27 +12,15 @@ import org.junit.Test
 class JarvisCoreUnitTest {
 
     @Test
-    fun situationEmoji_resolvesExpressionsAndDomainsAccurately() {
-        assertEquals(SituationMood.EXCITED, OrbStateBus.resolveEmojiForTextSituation("Wah mubarak ho yaar!"))
-        assertEquals(SituationMood.EMPATHETIC, OrbStateBus.resolveEmojiForTextSituation("Aaj bahut thak gaya hoon, tension hai"))
-        assertEquals(SituationMood.YOUTUBE, OrbStateBus.resolveEmojiForTextSituation("YouTube channel ke views check karo"))
-        assertEquals(SituationMood.WEATHER, OrbStateBus.resolveEmojiForTextSituation("Aaj mausam kaisa hai?"))
-        assertEquals(SituationMood.CODE, OrbStateBus.resolveEmojiForTextSituation("Kotlin function me bug debug karo"))
-        assertEquals(SituationMood.SHOCKED, OrbStateBus.resolveEmojiForTextSituation("Ye build crash aur fail ho gaya"))
-        assertEquals(SituationMood.FINANCE, OrbStateBus.resolveEmojiForTextSituation("Aaj bank me kitna paisa kharcha hua"))
-        assertEquals(SituationMood.GRATEFUL, OrbStateBus.resolveEmojiForTextSituation("Thanks yaar shukriya"))
-    }
-
-    @Test
-    fun situationMood_hasAtLeast60DistinctEmojis() {
-        val uniqueEmojis = SituationMood.entries
-            .map { it.primaryEmoji }
-            .filter { it.isNotBlank() }
-            .distinct()
-        assertTrue(
-            "Expected >= 60 unique emojis in SituationMood, found ${uniqueEmojis.size}",
-            uniqueEmojis.size >= 60
-        )
+    fun situationMood_resolvesExpressionsAndDomainsAccurately() {
+        assertEquals(SituationMood.EXCITED, OrbStateBus.resolveSituationMood("Wah mubarak ho yaar!"))
+        assertEquals(SituationMood.EMPATHETIC, OrbStateBus.resolveSituationMood("Aaj bahut thak gaya hoon, tension hai"))
+        assertEquals(SituationMood.YOUTUBE, OrbStateBus.resolveSituationMood("YouTube channel ke views check karo"))
+        assertEquals(SituationMood.WEATHER, OrbStateBus.resolveSituationMood("Aaj mausam kaisa hai?"))
+        assertEquals(SituationMood.CODE, OrbStateBus.resolveSituationMood("Kotlin function me bug debug karo"))
+        assertEquals(SituationMood.SHOCKED, OrbStateBus.resolveSituationMood("Ye build crash aur fail ho gaya"))
+        assertEquals(SituationMood.FINANCE, OrbStateBus.resolveSituationMood("Aaj bank me kitna paisa kharcha hua"))
+        assertEquals(SituationMood.GRATEFUL, OrbStateBus.resolveSituationMood("Thanks yaar shukriya"))
     }
 
     @Test
@@ -148,5 +136,21 @@ class JarvisCoreUnitTest {
 
         val todo = com.example.ai.FastIntentRouter.parseTodoOrReminderVoiceCommand("To-do me jodo kal video upload karna hai")
         assertTrue(todo is com.example.ai.FastIntentResult.AddVoiceTodo)
+    }
+
+    @Test
+    fun ttsPronunciation_normalizesHinglishAndUnitsCleanly() {
+        val normalized = com.example.voice.VoiceOutputManager.normalizeForPronunciation(
+            "SAIM battery 85% aur temp 38°C hai, mne kr diya hoon"
+        )
+        assertTrue(normalized.contains("Saim"))
+        assertTrue(normalized.contains("85 percent"))
+        assertTrue(normalized.contains("38 degree celsius"))
+        assertTrue(normalized.contains("maine kar diya hu"))
+    }
+
+    @Test
+    fun continuousListening_allowsFourSilentAttempts() {
+        assertEquals(4, com.example.voice.VoiceInputManager.MAX_SILENT_LISTEN_RETRIES)
     }
 }

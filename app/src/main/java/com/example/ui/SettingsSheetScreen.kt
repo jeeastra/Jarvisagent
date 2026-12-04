@@ -186,7 +186,7 @@ fun SettingsScreen(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("Enable Floating Orb", style = MaterialTheme.typography.bodyMedium, color = JarvisTextPrimary)
-                            Text("Shows over every app with live situation emojis", style = MaterialTheme.typography.bodySmall, color = JarvisTextMuted)
+                            Text("Shows over every app as a live HUD orb", style = MaterialTheme.typography.bodySmall, color = JarvisTextMuted)
                         }
                         Switch(
                             checked = overlay.enabled,
@@ -212,14 +212,6 @@ fun SettingsScreen(
                         Switch(
                             checked = overlay.untouchable,
                             onCheckedChange = { v -> viewModel.updateOverlay { it.copy(untouchable = v) } }
-                        )
-                    }
-
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Situation & Expression Emojis", style = MaterialTheme.typography.bodyMedium, color = JarvisTextPrimary)
-                        Switch(
-                            checked = overlay.showEmoji,
-                            onCheckedChange = { v -> viewModel.updateOverlay { it.copy(showEmoji = v) } }
                         )
                     }
 
@@ -250,9 +242,6 @@ fun SettingsScreen(
 
                     Text("Orb Hue Rotate: ${overlay.hueDegrees.toInt()}°", style = MaterialTheme.typography.bodySmall, color = JarvisTextMuted)
                     Slider(value = overlay.hueDegrees, onValueChange = { h -> viewModel.updateOverlay { it.copy(hueDegrees = h) } }, valueRange = 0f..360f)
-
-                    Text("Emoji Size Scale: ${"%.1f".format(overlay.emojiScale)}x", style = MaterialTheme.typography.bodySmall, color = JarvisTextMuted)
-                    Slider(value = overlay.emojiScale, onValueChange = { sc -> viewModel.updateOverlay { it.copy(emojiScale = sc) } }, valueRange = 0.6f..1.6f)
                 }
             }
 
@@ -675,7 +664,7 @@ fun SettingsScreen(
                     Spacer(Modifier.height(6.dp))
                     Text("Recent Activity Log (${activityLogs.size})", style = MaterialTheme.typography.labelSmall, color = JarvisTextMuted)
                     activityLogs.take(5).forEach { log ->
-                        Text("${log.emoji} [${log.category}] ${log.summary}", style = MaterialTheme.typography.bodySmall, color = JarvisTextMuted)
+                        Text("[${log.category}] ${log.summary}", style = MaterialTheme.typography.bodySmall, color = JarvisTextMuted)
                     }
 
                     OutlinedButton(

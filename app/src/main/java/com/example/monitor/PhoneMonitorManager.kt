@@ -95,27 +95,27 @@ class PhoneMonitorManager(
 
         // Check battery & temperature alerts (throttled to once per 20 min)
         if (pct <= 15 && !charging && canFireAlert("battery_low", 20 * 60_000L)) {
-            val msg = "बैटरी सिर्फ $pct प्रतिशत बची है, चार्जर लगा लो यार।"
-            logAndAlert("BATTERY", "🔋", msg, SituationMood.BATTERY, onAlertSpeak)
+            val msg = "Battery sirf $pct percent bachi hai, charger laga lo yaar."
+            logAndAlert("BATTERY", msg, SituationMood.BATTERY, onAlertSpeak)
         }
         if (tempC >= 42.0f && canFireAlert("overheat", 15 * 60_000L)) {
-            val msg = "फोन काफी गरम हो रहा है, तापमान ${tempC.toInt()} डिग्री पहुँच गया।"
-            logAndAlert("MONITOR", "🌡️", msg, SituationMood.TEMPERATURE, onAlertSpeak)
+            val msg = "Phone kaafi garam ho raha hai, temperature ${tempC.toInt()} degree celsius pahunch gaya."
+            logAndAlert("MONITOR", msg, SituationMood.TEMPERATURE, onAlertSpeak)
         }
         if (freeGb < 1.5f && canFireAlert("storage_low", 60 * 60_000L)) {
-            val msg = "स्टोरेज काफी कम है, सिर्फ ${"%.1f".format(freeGb)} जीबी बची है।"
-            logAndAlert("MONITOR", "💾", msg, SituationMood.STORAGE, onAlertSpeak)
+            val msg = "Storage kaafi kam hai, sirf ${"%.1f".format(freeGb)} GB bachi hai."
+            logAndAlert("MONITOR", msg, SituationMood.STORAGE, onAlertSpeak)
         }
 
         // Check Instagram / daily screen time limits
         val instaMin = usageList.firstOrNull { it.packageName.contains("instagram", true) }?.minutesToday ?: 0
         if (instaMin >= cfg.instaLimitMin && cfg.instaLimitMin > 0 && canFireAlert("insta_limit", 30 * 60_000L)) {
-            val msg = "इंस्टाग्राम आज $instaMin मिनट हो चुका है, थोड़ा ब्रेक ले लो।"
-            logAndAlert("MONITOR", "🚨", msg, SituationMood.MONITOR_ALERT, onAlertSpeak)
+            val msg = "Instagram aaj $instaMin minute ho chuka hai, thoda break le lo."
+            logAndAlert("MONITOR", msg, SituationMood.MONITOR_ALERT, onAlertSpeak)
         }
         if (totalMin >= cfg.dailyScreenLimitMin && cfg.dailyScreenLimitMin > 0 && canFireAlert("daily_limit", 45 * 60_000L)) {
-            val msg = "आज का स्क्रीन टाइम ${totalMin / 60} घंटे से ऊपर चला गया, आँखों को आराम दो।"
-            logAndAlert("MONITOR", "🚨", msg, SituationMood.MONITOR_ALERT, onAlertSpeak)
+            val msg = "Aaj ka screen time ${totalMin / 60} ghante se upar chala gaya, aankho ko aaram do."
+            logAndAlert("MONITOR", msg, SituationMood.MONITOR_ALERT, onAlertSpeak)
         }
 
         // Morning Brief (once per day around configured morningBriefHour)
@@ -124,8 +124,8 @@ class PhoneMonitorManager(
         val hourNow = calNow.get(Calendar.HOUR_OF_DAY)
         if (hourNow == cfg.morningBriefHour && lastMorningBriefDay != dayOfYear) {
             lastMorningBriefDay = dayOfYear
-            val msg = "गुड मॉर्निंग ${cfg.userName}! नई सुबह, बढ़िया एनर्जी के साथ दिन शुरू करते हैं। पूछो तो आज का मौसम, कैलेंडर और टू-डू सुनाऊँ।"
-            logAndAlert("BRIEF", "☀️", msg, SituationMood.MORNING_SUN, onAlertSpeak)
+            val msg = "Good morning ${cfg.userName}! Nayi subah, badhiya energy ke saath din shuru karte hai. Puchho toh aaj ka mausam, calendar aur to-do sunau."
+            logAndAlert("BRIEF", msg, SituationMood.MORNING_SUN, onAlertSpeak)
         }
 
         // Free-Time Friendly Check-in (max 3/day between 09:00-22:00 after 30+ min idle)
@@ -139,8 +139,8 @@ class PhoneMonitorManager(
             if (lastInteraction > 0L && idleMs >= 30 * 60_000L && canFireAlert("free_time_checkin", 90 * 60_000L)) {
                 freeTimeCountToday++
                 configStore.recordInteraction()
-                val msg = "अरे ${cfg.userName}, काफी देर से शांति है! कोई नया आईडिया आया या थोड़ा पानी पी लिया?"
-                logAndAlert("CHECKIN", "🤔", msg, SituationMood.CURIOUS, onAlertSpeak)
+                val msg = "Are ${cfg.userName}, kaafi der se shanti hai! Koi naya idea aaya ya thoda pani pi liya?"
+                logAndAlert("CHECKIN", msg, SituationMood.CURIOUS, onAlertSpeak)
             }
         }
 
@@ -159,7 +159,7 @@ class PhoneMonitorManager(
             }
             if (matched) {
                 dao.updateTriggerFired(rule.id, nowMs)
-                logAndAlert("TRIGGER", "⚡", rule.actionSay, SituationMood.MONITOR_ALERT, onAlertSpeak)
+                logAndAlert("TRIGGER", rule.actionSay, SituationMood.MONITOR_ALERT, onAlertSpeak)
             }
         }
     }
@@ -179,7 +179,7 @@ class PhoneMonitorManager(
             if (nowMs - rule.lastFiredMs < cooldownMs) continue
             if (packageName.contains(rule.matchPattern, true) || appLabel.contains(rule.matchPattern, true)) {
                 dao.updateTriggerFired(rule.id, nowMs)
-                logAndAlert("TRIGGER", "⚡", rule.actionSay, SituationMood.MONITOR_ALERT, onAlertSpeak)
+                logAndAlert("TRIGGER", rule.actionSay, SituationMood.MONITOR_ALERT, onAlertSpeak)
             }
         }
     }
@@ -199,7 +199,7 @@ class PhoneMonitorManager(
             if (nowMs - rule.lastFiredMs < cooldownMs) continue
             if (rule.matchPattern.isBlank() || detail.contains(rule.matchPattern, true)) {
                 dao.updateTriggerFired(rule.id, nowMs)
-                logAndAlert("TRIGGER", "⚡", rule.actionSay, SituationMood.MONITOR_ALERT, onAlertSpeak)
+                logAndAlert("TRIGGER", rule.actionSay, SituationMood.MONITOR_ALERT, onAlertSpeak)
             }
         }
     }
@@ -207,10 +207,10 @@ class PhoneMonitorManager(
     fun buildUsageReportHinglish(): String {
         val h = _health.value
         if (!h.usagePermissionGranted) {
-            return "Usage Access परमिशन अभी बंद है, सेटिंग्स से ऑन कर दो तो पूरा रिपोर्ट बताऊँ।"
+            return "Usage Access permission abhi band hai, Settings se ON kar do toh poora report batau."
         }
-        val top = h.topAppsToday.take(3).joinToString(", ") { "${it.appLabel} ${it.minutesToday} मिनट" }
-        return "आज कुल स्क्रीन टाइम ${h.totalScreenMinutesToday} मिनट है। टॉप ऐप्स: $top। बैटरी ${h.batteryPercent}% और तापमान ${h.batteryTempC.toInt()}°C है।"
+        val top = h.topAppsToday.take(3).joinToString(", ") { "${it.appLabel} ${it.minutesToday} minute" }
+        return "Aaj kul screen time ${h.totalScreenMinutesToday} minute hai. Top apps: $top. Battery ${h.batteryPercent} percent aur temperature ${h.batteryTempC.toInt()} degree celsius hai."
     }
 
     private fun queryTodayUsage(): List<AppUsageItem> {
@@ -252,13 +252,12 @@ class PhoneMonitorManager(
 
     private suspend fun logAndAlert(
         cat: String,
-        emoji: String,
         msg: String,
         mood: SituationMood,
         onAlertSpeak: (String, SituationMood) -> Unit
     ) {
         OrbStateBus.setSituation(mood, detail = msg)
-        dao.insertActivityLog(ActivityLogEntity(category = cat, emoji = emoji, summary = msg))
+        dao.insertActivityLog(ActivityLogEntity(category = cat, emoji = "", summary = msg))
         onAlertSpeak(msg, mood)
     }
 

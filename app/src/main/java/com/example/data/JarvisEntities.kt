@@ -56,7 +56,7 @@ data class TodoEntity(
 data class DiaryEntryEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val content: String,
-    val moodEmoji: String = "📝",
+    val moodEmoji: String = "",
     val createdAtMs: Long = System.currentTimeMillis()
 )
 

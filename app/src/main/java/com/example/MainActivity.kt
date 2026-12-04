@@ -294,7 +294,7 @@ fun JarvisRootShell(viewModel: JarvisViewModel) {
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
                         ) {
                             Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text("🚨 SOS sending in ${sosCountdown}s", style = MaterialTheme.typography.titleMedium, color = JarvisTextPrimary, modifier = Modifier.weight(1f))
+                                Text("SOS sending in ${sosCountdown}s", style = MaterialTheme.typography.titleMedium, color = JarvisTextPrimary, modifier = Modifier.weight(1f))
                                 Button(
                                     onClick = { viewModel.cancelSos() },
                                     colors = ButtonDefaults.buttonColors(containerColor = JarvisDanger)

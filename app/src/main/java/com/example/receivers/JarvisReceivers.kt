@@ -95,7 +95,7 @@ class JarvisPhoneReceiver : BroadcastReceiver() {
                     incomingNumber.ifBlank { "Unknown" }
                 }
                 OrbStateBus.setSituation(SituationMood.CALL, detail = "Call: $caller")
-                com.example.service.JarvisService.alertListener?.invoke("📞 $caller ka phone aa raha hai.")
+                com.example.service.JarvisService.alertListener?.invoke("$caller ka phone aa raha hai.")
             }
             TelephonyManager.EXTRA_STATE_OFFHOOK -> {
                 OrbStateBus.setSituation(SituationMood.STEALTH, detail = "On call")

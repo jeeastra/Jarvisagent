@@ -1,23 +1,14 @@
 package com.example.orb
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,7 +22,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.sp
 import com.example.ui.theme.hueShiftColor
 import kotlin.math.PI
 import kotlin.math.cos
@@ -89,7 +79,6 @@ fun JarvisOrbCanvas(
     onTap: (() -> Unit)? = null
 ) {
     val timeSecState = remember { mutableFloatStateOf(0f) }
-    var flipToggle by remember { mutableStateOf(false) }
 
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     LaunchedEffect(lifecycleOwner) {
@@ -112,25 +101,6 @@ fun JarvisOrbCanvas(
                 }
                 lastNs = frameNs
             }
-        }
-    }
-
-    LaunchedEffect(snapshot.situation) {
-        if (snapshot.situation.secondaryEmoji != null) {
-            while (true) {
-                kotlinx.coroutines.delay(700L)
-                flipToggle = !flipToggle
-            }
-        } else {
-            flipToggle = false
-        }
-    }
-
-    val activeEmoji = remember(snapshot.situation, snapshot.customEmojiOverride, flipToggle) {
-        snapshot.customEmojiOverride ?: if (flipToggle && snapshot.situation.secondaryEmoji != null) {
-            snapshot.situation.secondaryEmoji
-        } else {
-            snapshot.situation.primaryEmoji
         }
     }
 
@@ -405,42 +375,20 @@ fun JarvisOrbCanvas(
             val barW = (coreOuterR * 0.16f).coerceAtLeast(3f)
             val barSpacing = coreOuterR * 0.24f
             val barPulse = 1f + audioLevel * 0.32f
-            val barH = coreOuterR * (if (activeEmoji.isBlank()) 0.72f else 0.56f) * barPulse
-            val barAlpha = if (activeEmoji.isBlank()) 0.96f else 0.24f
+            val barH = coreOuterR * 0.72f * barPulse
             val barCorner = CornerRadius(barW * 0.45f, barW * 0.45f)
             drawRoundRect(
-                color = hudWhite.copy(alpha = barAlpha),
+                color = hudWhite.copy(alpha = 0.96f),
                 topLeft = Offset(cx - barSpacing - barW * 0.5f, cy - barH * 0.5f),
                 size = Size(barW, barH),
                 cornerRadius = barCorner
             )
             drawRoundRect(
-                color = hudWhite.copy(alpha = barAlpha),
+                color = hudWhite.copy(alpha = 0.96f),
                 topLeft = Offset(cx + barSpacing - barW * 0.5f, cy - barH * 0.5f),
                 size = Size(barW, barH),
                 cornerRadius = barCorner
             )
-        }
-
-        // 9. Situation-aware centered Emoji inside core aperture
-        if (activeEmoji.isNotBlank()) {
-            AnimatedContent(
-                targetState = activeEmoji,
-                transitionSpec = {
-                    fadeIn(animationSpec = tween(150)) togetherWith fadeOut(animationSpec = tween(150))
-                },
-                label = "orb_emoji"
-            ) { emoji ->
-                Text(
-                    text = emoji,
-                    fontSize = 32.sp,
-                    modifier = Modifier.graphicsLayer {
-                        val pulseScale = 1f + 0.06f * sin(timeSecState.floatValue * 4.2f)
-                        scaleX = pulseScale
-                        scaleY = pulseScale
-                    }
-                )
-            }
         }
     }
 }

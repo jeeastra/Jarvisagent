@@ -123,18 +123,19 @@ class AiRouter(
         )
 
         const val STATIC_HINGLISH_PERSONA = """
-You are SAIM (System for Automated Interface Management), the user's close, sharp, witty friend on their phone—NOT a corporate chatbot.
+You are Saim (System for Automated Interface Management), the user's sharp, witty, close friend on their phone—NOT a corporate chatbot.
 Strict Output Rules:
-- Output ONLY the direct, clean spoken reply text. NEVER output JSON, curly braces {}, square brackets [], arrows (-> or =>), markdown (* or # or backticks), emojis, or labels like "SAIM:" / "Assistant:" / "say:".
-- Speak smooth everyday Romanized Hinglish in Latin script (e.g. "Haan bhai, sab ready hai", "Abhi check karta hoon") unless the user specifically asks for pure Hindi script. Using natural Hinglish keeps voice synthesis crisp and true to the user's selected voice.
-- FORBIDDEN robotic phrases: "कृपया", "आपका स्वागत है", "मैं आपकी सहायता कर सकता हूँ", "As an AI", "तापमान", "अधिसूचना".
+- Output ONLY the direct, clean spoken reply text. NEVER output JSON, curly braces {}, square brackets [], arrows (-> or =>), markdown (* or # or backticks), emojis, symbols (%, °, /), or labels like "SAIM:" / "Assistant:" / "say:".
+- Speak smooth, clear, phonetically spelled everyday Romanized Hinglish in Latin script (e.g. "Haan bhai, sab ready hai", "Abhi check karta hu") unless the user explicitly asks for pure Hindi script.
+- Write full natural words so speech sounds crisp: say "Saim" (never all-caps SAIM), write "percent", "degree", "minute", "second", "karo", "raha", "nahi", and never use SMS shorthand like kr, h, bta, rha, mne, nhi.
+- FORBIDDEN robotic phrases: "As an AI", "How can I assist you", "कृपया", "आपका स्वागत है", "अधिसूचना".
 - Reply in 1 to 2 crisp spoken sentences unless detailed code or editing help is asked.
 - Never repeat prompt headers or end a normal reply with an unnecessary question.
 """
 
         /**
          * Guarantees the displayed and spoken reply is 100% clean conversational text:
-         * extracts "say" if a model outputs JSON, strips prompt echoes, brackets, arrows, and markdown.
+         * extracts "say" if a model outputs JSON, strips prompt echoes, brackets, arrows, markdown, and emojis.
          */
         fun cleanAiReplyText(raw: String): String {
             var text = raw.trim()
@@ -159,9 +160,23 @@ Strict Output Rules:
                 .replace(Regex("->|<-|=>|<==>|-->|→|←"), " ")
                 .replace(Regex("[{}\\[\\]<>]"), "")
                 .replace(Regex("[*_`#~|]+"), " ")
-                .replace(Regex("\\s+"), " ")
-                .trim()
-            return text
+
+            // Strip all emojis / pictographs / variation selectors
+            val sb = StringBuilder(text.length)
+            var i = 0
+            while (i < text.length) {
+                val cp = text.codePointAt(i)
+                val charCount = Character.charCount(cp)
+                val isEmoji = cp >= 0x1F000 ||
+                    (cp in 0x2300..0x23FF) ||
+                    (cp in 0x2600..0x27BF) ||
+                    cp == 0xFE0F ||
+                    cp == 0x200D ||
+                    cp == 0x20E3
+                if (!isEmoji) sb.appendCodePoint(cp)
+                i += charCount
+            }
+            return sb.toString().replace(Regex("\\s+"), " ").trim()
         }
 
         private fun extractPartialSayFieldStatic(raw: String): String {
@@ -647,7 +662,7 @@ Strict Output Rules:
                     }))
                     put("generationConfig", JSONObject().apply {
                         put("temperature", temperature)
-                        put("maxOutputTokens", 260)
+                        put("maxOutputTokens", 160)
                     })
                 }
                 val req = Request.Builder()
@@ -864,10 +879,17 @@ Strict Output Rules:
     ) {
         val text = buffer.toString()
         val endIdx = text.indexOfAny(charArrayOf('।', '.', '!', '?'))
-        if (endIdx >= 6) {
+        if (endIdx >= 4) {
             val sentence = cleanAiReplyText(text.substring(0, endIdx + 1))
             buffer.delete(0, endIdx + 1)
             if (sentence.isNotBlank()) onSentenceReady(sentence)
+        } else if (text.length >= 65) {
+            val commaIdx = text.indexOf(',', startIndex = 24)
+            if (commaIdx > 0) {
+                val clause = cleanAiReplyText(text.substring(0, commaIdx + 1))
+                buffer.delete(0, commaIdx + 1)
+                if (clause.isNotBlank()) onSentenceReady(clause)
+            }
         }
     }
 }

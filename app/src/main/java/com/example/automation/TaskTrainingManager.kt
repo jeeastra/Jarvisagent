@@ -143,7 +143,7 @@ object TaskTrainingManager {
         dao.insertActivityLog(
             ActivityLogEntity(
                 category = "TRAIN",
-                emoji = "🎓",
+                emoji = "",
                 summary = "Learned task: $finalName (${steps.size} steps)",
                 details = finalTriggers
             )
@@ -270,7 +270,7 @@ object TaskTrainingManager {
         dao.insertActivityLog(
             ActivityLogEntity(
                 category = "TRAIN",
-                emoji = "⚡",
+                emoji = "",
                 summary = "Fast replay: ${task.name} in ${elapsed}ms"
             )
         )

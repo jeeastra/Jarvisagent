@@ -88,7 +88,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     val voiceOut = VoiceOutputManager(ctx, configStore) { warningMsg ->
         viewModelScope.launch {
-            dao.insertChatMessage(ChatMessageEntity(role = "warning", text = warningMsg, emoji = "⚠️"))
+            dao.insertChatMessage(ChatMessageEntity(role = "warning", text = warningMsg))
         }
     }
 
@@ -187,21 +187,22 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 val cfg = configStore.getConfig()
                 OrbStateBus.setHue(cfg.orbHueDegrees)
                 OrbStateBus.setOverlaySettings(cfg.overlay)
-                monitorManager.runTick { alertMsg, mood ->
+                voiceIn.setRecognitionLanguage(cfg.speakingLanguageStyle)
+                monitorManager.runTick { alertMsg, _ ->
                     viewModelScope.launch {
-                        dao.insertChatMessage(ChatMessageEntity(role = "system", text = alertMsg, emoji = mood.primaryEmoji))
+                        dao.insertChatMessage(ChatMessageEntity(role = "system", text = alertMsg))
                         voiceOut.enqueueSentence(alertMsg)
                     }
                 }
             }
         }
 
-        // Pause mic during assistant speech so Jarvis never hears itself
+        // Pause mic during assistant speech so Saim never hears itself, then immediately resume next turn
         viewModelScope.launch {
             voiceOut.isSpeaking.collect { speaking ->
                 if (speaking) {
                     voiceIn.pauseForSpeech()
-                } else if (voiceIn.isListeningEngineRunning.value) {
+                } else {
                     voiceIn.resumeAfterSpeech(config.value.followUpSeconds)
                 }
             }
@@ -214,7 +215,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
         JarvisService.alertListener = { msg ->
             viewModelScope.launch {
-                dao.insertChatMessage(ChatMessageEntity(role = "system", text = msg, emoji = "🚨"))
+                dao.insertChatMessage(ChatMessageEntity(role = "system", text = msg))
                 voiceOut.enqueueSentence(msg)
             }
         }
@@ -236,8 +237,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             dao.insertChatMessage(
                 ChatMessageEntity(
                     role = "warning",
-                    text = "⚠️ Microphone permission deny ki gayi hai — voice listening ke liye Mic allow karo (ya text chat use karo).",
-                    emoji = "⚠️"
+                    text = "Microphone permission deny ki gayi hai — voice listening ke liye Mic allow karo (ya text chat use karo)."
                 )
             )
         }
@@ -301,10 +301,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun startWatchAndLearnTraining(taskHint: String) {
         if (JarvisAccess.instance == null) {
-            val msg = "⚠️ Watch & Learn ke liye pehle Settings me 'Accessibility (Screen Watch & Control)' ON karo, tabhi main screen dekh ke seekh paunga."
+            val msg = "Watch and Learn ke liye pehle Settings may Accessibility ON karo, tabhi main screen dekh ke seekh paunga."
             OrbStateBus.setSituation(SituationMood.CAUTION, detail = "Enable Accessibility")
             viewModelScope.launch {
-                dao.insertChatMessage(ChatMessageEntity(role = "warning", text = msg, emoji = "⚠️"))
+                dao.insertChatMessage(ChatMessageEntity(role = "warning", text = msg))
             }
             voiceOut.enqueueSentence(msg)
             return
@@ -316,9 +316,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         TaskTrainingManager.startTraining(taskHint)
-        val msg = "Train mode ON! Main screen dekh raha hoon — ab jis app me jo task sikhana hai wo phone pe karke dikhao. Khatam hone par 'Train mode off' ya 'Seekh liya' bolo."
+        val msg = "Train mode ON! Main screen dekh raha hu — ab jis app may jo task sikhana hai wo phone par karke dikhao. Khatam hone par 'Train mode off' ya 'Seekh liya' bolo."
         viewModelScope.launch {
-            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg, emoji = "👀"))
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
         }
         voiceOut.enqueueSentence(msg)
     }
@@ -327,11 +327,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val saved = TaskTrainingManager.stopAndSave(dao, name, triggerPhrases)
             val msg = if (saved != null) {
-                "Badiya! Maine '${saved.name}' (${TaskTrainingManager.parseSteps(saved.stepsJson).size} steps) seekh liya aur normal mode me wapas aa gaya. Ab bas '${saved.triggerPhrases.substringBefore(",")}' bolna!"
+                "Badiya! Maine '${saved.name}' (${TaskTrainingManager.parseSteps(saved.stepsJson).size} steps) seekh liya aur normal mode may wapas aa gaya. Ab bas '${saved.triggerPhrases.substringBefore(",")}' bolna!"
             } else {
-                "Koi action record nahi hua, normal mode me wapas aa gaya hoon."
+                "Koi action record nahi hua, normal mode may wapas aa gaya hu."
             }
-            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg, emoji = if (saved != null) "🎓" else "⚠️"))
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
             voiceOut.enqueueSentence(msg)
             delay(1500L)
             if (!TaskTrainingManager.isRecording.value && !voiceOut.isSpeaking.value) {
@@ -342,16 +342,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun replayTrainedTask(task: TrainedTaskEntity) {
         viewModelScope.launch {
-            val (ok, msg) = TaskTrainingManager.replayTask(task, dao) { progress ->
+            val (_, msg) = TaskTrainingManager.replayTask(task, dao) { progress ->
                 OrbStateBus.setSituation(SituationMood.PHONE_AGENT, detail = progress)
             }
-            dao.insertChatMessage(
-                ChatMessageEntity(
-                    role = "assistant",
-                    text = msg,
-                    emoji = if (ok) "⚡" else "⚠️"
-                )
-            )
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
             voiceOut.enqueueSentence(msg)
         }
     }
@@ -368,10 +362,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     customSpeakingPrompt = customPrompt.trim()
                 )
             }
+            voiceIn.setRecognitionLanguage(presetKey)
             val preset = com.example.ai.SpeakingStylePreset.fromKey(presetKey)
-            val msg = "बढ़िया! अब मेरी बोलने की स्टाइल '${preset.label}' सेट हो गई है।"
+            val msg = "Badhiya! Ab meri bolne ki style '${preset.label}' set ho gayi hai."
             OrbStateBus.setSituation(SituationMood.HAPPY, detail = preset.label)
-            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg, emoji = "🗣️"))
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
             voiceOut.enqueueSentence(msg)
         }
     }
@@ -389,29 +384,30 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 cur.copy(speakingLanguageStyle = nextPreset, customSpeakingPrompt = nextCustom)
             }
             configStore.updateConfig { updatedCfg }
+            voiceIn.setRecognitionLanguage(updatedCfg.speakingLanguageStyle)
             if (!isReset && customRule.isNotBlank()) {
                 dao.insertMemoryFact(MemoryFactEntity(key = "local_speaking_style", value = customRule))
             }
             val reply = when {
-                isReset -> "ठीक है यार, वापस अपनी नेचुरल Hinglish में आ गया हूँ!"
+                isReset -> "Theek hai yaar, wapas apni natural Hinglish may aa gaya hu!"
                 updatedCfg.speakingLanguageStyle == com.example.ai.SpeakingStylePreset.ENGLISH_NATURAL.key ->
-                    "Alright! I've switched to crisp natural English now."
+                    "Alright! I have switched to crisp natural English now."
                 updatedCfg.speakingLanguageStyle == com.example.ai.SpeakingStylePreset.SHUDDH_HINDI.key ->
-                    "बढ़िया! अब मैं साफ़ और स्वाभाविक हिंदी में बात करूँगा।"
+                    "Badhiya! Ab main saaf Hindi may baat karunga."
                 updatedCfg.speakingLanguageStyle == com.example.ai.SpeakingStylePreset.BHOJPURI.key ->
-                    "बढ़िया बा भाई! अब हम भोजपुरी मिक्स स्टाइल में बतियाइब, का हाल बा?"
+                    "Badhiya ba bhai! Ab ham Bhojpuri mix style may batiyaib, ka haal ba?"
                 updatedCfg.speakingLanguageStyle == com.example.ai.SpeakingStylePreset.HARYANVI.key ->
-                    "घणा बढ़िया भाई! इब तेरे ते देसी हरियाणवी अंदाज में बात करूँगा।"
+                    "Ghani badhiya bhai! Ib tere te desi Haryanvi andaz may baat karunga."
                 updatedCfg.speakingLanguageStyle == com.example.ai.SpeakingStylePreset.PUNJABI_MIX.key ->
-                    "वधिया वीरे! हुण त्वाडे नाल पंजाबी टच विच गल्ल करांगे।"
+                    "Vadhiya veere! Hun tuhade naal Punjabi touch vich gall karange."
                 updatedCfg.speakingLanguageStyle == com.example.ai.SpeakingStylePreset.BAMBAIYA.key ->
-                    "एकदम झकास भिड़ू! अब अपुन एकदम बंबईया स्टाइल में बोलेगा।"
+                    "Ekdam jhakaas bhidu! Ab apun Bambaiya style may bolega."
                 updatedCfg.speakingLanguageStyle == com.example.ai.SpeakingStylePreset.MARATHI_MIX.key ->
-                    "एकदम भारी भावा! आता आपण मराठी टचमध्ये बोलूया।"
-                else -> "सीख लिया यार! अब मैं तुम्हारी सिखाई हुई भाषा और स्टाइल में बात करूँगा।"
+                    "Ekdam bhari bhava! Aata aapn Marathi touch madhe boluya."
+                else -> "Seekh liya yaar! Ab main tumhari sikhayi huyi bhasha aur style may baat karunga."
             }
             OrbStateBus.setSituation(SituationMood.SALUTE, detail = "Style learned")
-            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = reply, emoji = "🗣️"))
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = reply))
             voiceOut.enqueueSentence(reply)
         }
     }
@@ -421,343 +417,356 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         if (text.isBlank()) return
 
         viewModelScope.launch {
-            configStore.recordInteraction()
-            val userMood = OrbStateBus.resolveEmojiForTextSituation(text, isUser = true)
-            dao.insertChatMessage(ChatMessageEntity(role = "user", text = text, emoji = userMood.primaryEmoji))
-            OrbStateBus.setSituation(userMood, detail = "Processing...")
-
-            // Step 1: Fast Intents (< 5ms, zero LLM!)
-            when (val fast = fastRouter.tryHandle(text)) {
-                is FastIntentResult.Handled -> {
-                    OrbStateBus.setSituation(fast.mood, fast.emoji, detail = fast.spokenReply)
-                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = fast.spokenReply, emoji = fast.emoji))
-                    dao.insertActivityLog(ActivityLogEntity(category = "VOICE", emoji = fast.emoji, summary = text))
-                    voiceOut.enqueueSentence(fast.spokenReply)
-                    return@launch
-                }
-                is FastIntentResult.StartTraining -> {
-                    startWatchAndLearnTraining(fast.taskHint)
-                    return@launch
-                }
-                is FastIntentResult.StopAndSaveTraining -> {
-                    stopAndSaveTraining(fast.taskNameHint, "")
-                    return@launch
-                }
-                is FastIntentResult.TeachSpeakingStyle -> {
-                    applyTaughtSpeakingStyle(fast.presetKey, fast.customRule, fast.isReset)
-                    return@launch
-                }
-                is FastIntentResult.SetLimitsVoice -> {
-                    applyVoiceLimits(fast)
-                    return@launch
-                }
-                is FastIntentResult.AddVoiceReminder -> {
-                    addReminder(fast.title, fast.minutesFromNow)
-                    val msg = "डन! ${fast.minutesFromNow} मिनट बाद '${fast.title}' का रिमाइंडर सेट कर दिया।"
-                    OrbStateBus.setSituation(SituationMood.ALARM_TIMER, detail = fast.title)
-                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg, emoji = "⏰"))
-                    voiceOut.enqueueSentence(msg)
-                    return@launch
-                }
-                is FastIntentResult.AddVoiceTodo -> {
-                    addTodo(fast.title)
-                    dao.insertMemoryFact(MemoryFactEntity(key = "todo_note", value = fast.title))
-                    val msg = "ठीक है, '${fast.title}' मैंने टू-डू लिस्ट में याद रख लिया है।"
-                    OrbStateBus.setSituation(SituationMood.SUCCESS, detail = fast.title)
-                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg, emoji = "📝"))
-                    voiceOut.enqueueSentence(msg)
-                    return@launch
-                }
-                FastIntentResult.ListVoiceTodosAndReminders -> {
-                    val pendingTodos = dao.getPendingTodos()
-                    val pendingReminders = dao.getPendingReminders()
-                    val parts = buildList {
-                        if (pendingTodos.isNotEmpty()) {
-                            add("टू-डू में: ${pendingTodos.take(5).joinToString(", ") { it.title }}")
-                        }
-                        if (pendingReminders.isNotEmpty()) {
-                            add("रिमाइंडर्स में: ${pendingReminders.take(4).joinToString(", ") { it.title }}")
-                        }
-                    }
-                    val msg = if (parts.isEmpty()) "अभी कोई पेंडिंग टू-डू या रिमाइंडर नहीं है।" else parts.joinToString(". ")
-                    OrbStateBus.setSituation(SituationMood.CALENDAR, detail = "Tasks & Reminders")
-                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg, emoji = "📝"))
-                    voiceOut.enqueueSentence(msg)
-                    return@launch
-                }
-                is FastIntentResult.ReplayTrainedTask -> {
-                    val task = dao.getAllTrainedTasks().firstOrNull { it.id == fast.taskId }
-                    if (task != null) replayTrainedTask(task)
-                    return@launch
-                }
-                FastIntentResult.TriggerSos -> {
-                    startSosCountdown()
-                    return@launch
-                }
-                FastIntentResult.NotMatched -> Unit
-            }
-
-            // Step 2: Check specialized domain pipelines before general streaming chat
-            val lower = text.lowercase()
-
-            // Usage report
-            if (lower.contains("usage report") || lower.contains("screen time")) {
-                val report = AiRouter.cleanAiReplyText(monitorManager.buildUsageReportHinglish())
-                OrbStateBus.setSituation(SituationMood.MONITOR_ALERT)
-                dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = report, emoji = "📊"))
-                voiceOut.enqueueSentence(report)
-                return@launch
-            }
-
-            // Morning Brief
-            if (lower.containsAny("morning brief", "subah ka update", "aaj ka brief")) {
-                OrbStateBus.setSituation(SituationMood.MORNING_SUN, detail = "Morning Brief...")
-                voiceOut.enqueueSentence("हाँ, आज का मॉर्निंग ब्रीफ सुनाता हूँ।")
-                val city = locationHelper.getCityNameOrDefault("Delhi")
-                val wx = externalTools.fetchWeatherPrefetch(city)
-                val cal = deviceTools.readTodayCalendarEvents()
-                val headlines = externalTools.fetchNewsHeadlines()
-                val pendingTodos = dao.getPendingTodos()
-                val todoSummary = if (pendingTodos.isEmpty()) "" else "आज के ${pendingTodos.size} पेंडिंग काम भी हैं।"
-                val brief = AiRouter.cleanAiReplyText("गुड मॉर्निंग ${config.value.userName}! $wx। $cal। $todoSummary $headlines")
-                dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = brief, emoji = "☀️"))
-                voiceOut.enqueueSentence(brief.take(320))
-                return@launch
-            }
-
-            // Voice-editable UI & Wake Word customization (with undo snapshot)
-            if (lower.containsAny("chat chhupao", "hide chat")) {
-                snapshotCurrentUi("Voice hide chat")
-                configStore.updateConfig { it.copy(showChatOnHome = false) }
-                val msg = "⚙ showChatOnHome = false"
-                dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg, emoji = "🎨"))
-                voiceOut.enqueueSentence("होम स्क्रीन से चैट छुपा दी है।")
-                return@launch
-            }
-            if (lower.containsAny("chat dikhao", "show chat")) {
-                snapshotCurrentUi("Voice show chat")
-                configStore.updateConfig { it.copy(showChatOnHome = true) }
-                val msg = "⚙ showChatOnHome = true"
-                dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg, emoji = "🎨"))
-                voiceOut.enqueueSentence("होम स्क्रीन पर चैट दिखा दी है।")
-                return@launch
-            }
-            if (lower.containsAny("font bada", "text bada")) {
-                snapshotCurrentUi("Voice font+")
-                val next = (config.value.fontScaleMultiplier + 0.15f).coerceAtMost(1.4f)
-                configStore.updateConfig { it.copy(fontScaleMultiplier = next) }
-                dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = "⚙ fontScale = ${"%.2f".format(next)}", emoji = "🎨"))
-                voiceOut.enqueueSentence("फ़ॉन्ट थोड़ा बड़ा कर दिया।")
-                return@launch
-            }
-            val wakeMatch = Regex("(?i)wake word\\s+([a-zA-Z]+)").find(text)
-            if (wakeMatch != null) {
-                val newWake = wakeMatch.groupValues[1].lowercase().trim()
-                if (newWake.length >= 3) {
-                    configStore.updateConfig { it.copy(wakeWord = newWake) }
-                    voiceIn.setWakeWord(newWake)
-                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = "⚙ wake = $newWake", emoji = "⚙️"))
-                    voiceOut.enqueueSentence("वेक वर्ड अब $newWake सेट कर दिया।")
-                    return@launch
-                }
-            }
-            val titleMatch = Regex("(?i)title\\s+(.+?)\\s+(?:rakho|karo|set)$").find(text)
-            if (titleMatch != null) {
-                val nextTitle = titleMatch.groupValues[1].trim().take(24)
-                if (nextTitle.isNotBlank()) {
-                    snapshotCurrentUi("Voice title change")
-                    configStore.updateConfig { it.copy(title = nextTitle) }
-                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = "⚙ title = $nextTitle", emoji = "🎨"))
-                    voiceOut.enqueueSentence("टाइटल $nextTitle कर दिया।")
-                    return@launch
-                }
-            }
-
-            // YouTube OAuth, Analytics & Comments
-            if (lower.contains("youtube login")) {
-                OrbStateBus.setSituation(SituationMood.YOUTUBE)
-                voiceOut.enqueueSentence("YouTube login browser khol raha hoon, permission allow kar do.")
-                val res = youtubeManager.startLoopbackOAuthFlow()
-                val msg = res.getOrElse { it.message ?: "YouTube login fail hua" }
-                dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg, emoji = "▶️"))
-                voiceOut.enqueueSentence(msg)
-                return@launch
-            }
-            if (lower.contains("youtube") && lower.containsAny("comment", "comments")) {
-                fetchYouTubeComments()
-                return@launch
-            }
-            if (lower.contains("youtube") && (lower.contains("report") || lower.contains("analytics") || lower.contains("views"))) {
-                OrbStateBus.setSituation(SituationMood.YOUTUBE)
-                voiceOut.enqueueSentence("हाँ, चैनल का डेटा देखता हूँ।")
-                val res = youtubeManager.fetchWeeklyReport()
-                val msg = res.fold(
-                    onSuccess = {
-                        _youtubeReport.value = it
-                        "पिछले हफ्ते ${it.views} व्यूज़ और ${it.subscribersGained} नए सब्सक्राइबर्स आए। ${it.hinglishSummary}"
-                    },
-                    onFailure = { it.message ?: "YouTube analytics error" }
-                )
-                dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg, emoji = "▶️"))
-                voiceOut.enqueueSentence(msg)
-                return@launch
-            }
-
-            // GitHub revert last Jarvis commit
-            if (lower.contains("pichla badlav wapas") || lower.contains("revert commit")) {
-                OrbStateBus.setSituation(SituationMood.GITHUB_COMMIT)
-                val approved = requestConfirmation("Kya main pichhla Jarvis GitHub commit revert kar doon?")
-                if (!approved) {
-                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = "Revert cancel kar diya.", emoji = "🛑"))
-                    return@launch
-                }
-                val res = githubManager.revertLastJarvisCommit()
-                val msg = res.getOrElse { "Revert fail: ${it.message}" }
-                dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg, emoji = "🐙"))
-                voiceOut.enqueueSentence(msg)
-                return@launch
-            }
-
-            // Camera Vision quick voice trigger
-            if (lower.containsAny("camera se dekho", "camera vision", "photo khich ke dekho", "what is this in camera")) {
-                launchCameraVision("Explain what you see in this photo in crisp Hinglish.")
-                return@launch
-            }
-
-            // Meta (Instagram / FB) stats
-            if (lower.containsAny("instagram stats", "meta report", "meta stats", "insta followers")) {
-                fetchMetaStats()
-                return@launch
-            }
-
-            // YouTube Playlists
-            if (lower.contains("youtube") && lower.contains("playlist")) {
-                fetchYouTubePlaylists()
-                return@launch
-            }
-
-            // GitHub self-mod ("ye feature jodo" / "ye badlav karo")
-            if (lower.contains("ye feature jodo") || lower.contains("ye badlav karo") || lower.contains("github commit")) {
-                OrbStateBus.setSituation(SituationMood.GITHUB_COMMIT)
-                val approved = requestConfirmation("GitHub repo me code change commit karun: '$text'?")
-                if (!approved) {
-                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = "Theek hai, GitHub commit cancel kar diya.", emoji = "🛑"))
-                    return@launch
-                }
-                voiceOut.enqueueSentence("कोड बदल के कमिट कर रहा हूँ।")
-                val res = githubManager.proposeAndCommit(text)
-                val msg = res.getOrElse { "GitHub error: ${it.message}" }
-                dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg, emoji = "🐙"))
-                voiceOut.enqueueSentence(msg)
-                if (res.isSuccess) {
-                    val build = githubManager.pollAndAutoFixBuild(text, maxAttempts = 3) { progress ->
-                        OrbStateBus.setSituation(SituationMood.GITHUB_BUILD, detail = progress)
-                    }
-                    if (build != null) {
-                        val bMsg = if (build.conclusion == "success") "Build ready ho gayi! Creator tab se APK install kar sakte ho." else "Build ${build.conclusion} hui: ${build.htmlUrl}"
-                        dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = bMsg, emoji = "🔨"))
-                        voiceOut.enqueueSentence(bMsg)
-                    }
-                }
-                return@launch
-            }
-
-            // Video editing coaching via voice (strictly clean coaching—no clutter UI)
-            if (lower.containsAny("video edit", "video ko edit", "video editing", "reel edit", "capcut", "vn edit", "retention", "editing me help", "edit krne me help", "edit karne me help", "edit karne me madad")) {
-                OrbStateBus.setSituation(SituationMood.YOUTUBE, detail = "Editing Coach")
-                voiceOut.enqueueSentence("हाँ, वीडियो एडिटिंग टिप्स देता हूँ।")
-                val coachPrompt = """
-                    You are SAIM Viral Video Editing Coach. Output ONLY clean conversational Hinglish spoken advice (NO markdown, NO bullet symbols, NO arrows, NO brackets).
-                    Give crisp practical coaching on 2-second hook, cut rhythm, captions, pacing, and viewer retention for: "$text"
-                """.trimIndent()
-                val reply = AiRouter.cleanAiReplyText(aiRouter.generateCodeOrAnalysis(coachPrompt))
-                _creatorOutput.value = reply
-                dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = reply, emoji = "🎬"))
-                voiceOut.enqueueSentence(reply.take(320))
-                return@launch
-            }
-
-            // Coding request (`code_write` / `code_edit`)
-            if (lower.containsAny("code likho", "write code", "function banao", "debug karo", "code edit", "ise edit karo", "update last code")) {
-                OrbStateBus.setSituation(SituationMood.CODE, detail = "Coding...")
-                voiceOut.enqueueSentence("कोड तैयार कर रहा हूँ।")
-                val prompt = if (lower.containsAny("code edit", "ise edit karo", "update last code") && _lastGeneratedCode.value.isNotBlank()) {
-                    "Edit this existing code according to instruction '$text'. Return complete updated code:\n${_lastGeneratedCode.value}"
-                } else {
-                    "Write clean, complete code for: $text"
-                }
-                val code = aiRouter.generateCodeOrAnalysis(prompt)
-                _lastGeneratedCode.value = code
-                copyToClipboard(code)
-                val summary = "कोड तैयार करके क्लिपबोर्ड पर कॉपी कर दिया, Creator टैब में भी देख सकते हो।"
-                dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = "$summary\n\n$code", emoji = "💻"))
-                voiceOut.enqueueSentence(summary)
-                return@launch
-            }
-
-            // Memory forget ("bhool jao")
-            if (lower.contains("bhool jao") || lower.contains("forget ")) {
-                val target = text.replace(Regex("(?i)(bhool jao|forget)"), "").trim()
-                val removed = if (target.isNotBlank()) dao.forgetMemoryMatching(target) else 0
-                val reply = if (removed > 0) "ठीक है, वो बात मैंने भुला दी।" else "ऐसी कोई बात मेरी मेमोरी में नहीं मिली।"
-                dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = reply, emoji = "🧠"))
-                voiceOut.enqueueSentence(reply)
-                return@launch
-            }
-
-            // Phone Agent multi-step task
-            if (lower.containsAny("bhejo", "send ", "order ", "search on ", "play on ", "tap ", "scroll ", "click ", "settings me")) {
-                OrbStateBus.setRunState(JarvisRunState.THINKING, "Planning phone control...")
-                val result = AiRouter.cleanAiReplyText(
-                    phoneAgent.runGoal(
-                        goal = text,
-                        maxSteps = config.value.agentMaxSteps,
-                        onStepNote = { note -> OrbStateBus.setSituation(SituationMood.PHONE_AGENT, detail = note) },
-                        onNeedsRiskConfirmation = { msg -> requestConfirmation(msg) }
-                    )
-                )
-                dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = result, emoji = "🤖"))
-                voiceOut.enqueueSentence(result)
-                return@launch
-            }
-
-            // Step 3: General Streaming Hinglish Chat (with Weather / News Prefetch)
-            OrbStateBus.setRunState(JarvisRunState.THINKING, "Soch raha hoon...")
             try {
-                val prefetched = buildPrefetchIfNeeded(lower)
-                val screen = liveScreen.value
-                val memFacts = dao.getAllMemoryFacts().take(10).joinToString("; ") { "${it.key}=${it.value}" }
-                val history = dao.getRecentChatMessages(6).reversed().joinToString("\n") { "${it.role}: ${it.text}" }
-                val dynamicCtx = buildString {
-                    appendLine("Time: ${java.text.SimpleDateFormat("h:mm a, EEEE", java.util.Locale.getDefault()).format(java.util.Date())}")
-                    appendLine("Current screen: ${screen.appLabel} (${screen.packageName}), isHome=${screen.isHomeScreen}")
-                    appendLine("User name: ${config.value.userName}")
-                    if (memFacts.isNotBlank()) appendLine("Memory: $memFacts")
-                    if (prefetched.isNotBlank()) appendLine("Prefetched data: $prefetched")
+                configStore.recordInteraction()
+                val userMood = OrbStateBus.resolveSituationMood(text, isUser = true)
+                dao.insertChatMessage(ChatMessageEntity(role = "user", text = text))
+                OrbStateBus.setSituation(userMood, detail = "Processing...")
+
+                // Exit conversation phrase handling
+                val lowTrim = text.lowercase().trimEnd('.', '!', '?')
+                if (lowTrim in setOf("stop", "bye", "ok bye", "okay bye", "goodbye", "band ho ja", "band karo", "chup ho ja", "bas karo")) {
+                    val byeMsg = "Theek hai, jab zarurat ho tab Saim bolna."
+                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = byeMsg))
+                    voiceOut.enqueueSentence(byeMsg)
+                    return@launch
                 }
 
-                val rawReply = aiRouter.streamChatHinglish(
-                    dynamicContext = dynamicCtx,
-                    historyText = history,
-                    userMessage = text,
-                    onSentenceReady = { sentence ->
-                        val cleanSentence = AiRouter.cleanAiReplyText(sentence)
-                        if (cleanSentence.isNotBlank()) {
-                            voiceOut.enqueueSentence(cleanSentence)
+                // Step 1: Fast Intents (< 5ms, zero LLM!)
+                when (val fast = fastRouter.tryHandle(text)) {
+                    is FastIntentResult.Handled -> {
+                        OrbStateBus.setSituation(fast.mood, detail = fast.spokenReply)
+                        dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = fast.spokenReply))
+                        dao.insertActivityLog(ActivityLogEntity(category = "VOICE", emoji = "", summary = text))
+                        voiceOut.enqueueSentence(fast.spokenReply)
+                        return@launch
+                    }
+                    is FastIntentResult.StartTraining -> {
+                        startWatchAndLearnTraining(fast.taskHint)
+                        return@launch
+                    }
+                    is FastIntentResult.StopAndSaveTraining -> {
+                        stopAndSaveTraining(fast.taskNameHint, "")
+                        return@launch
+                    }
+                    is FastIntentResult.TeachSpeakingStyle -> {
+                        applyTaughtSpeakingStyle(fast.presetKey, fast.customRule, fast.isReset)
+                        return@launch
+                    }
+                    is FastIntentResult.SetLimitsVoice -> {
+                        applyVoiceLimits(fast)
+                        return@launch
+                    }
+                    is FastIntentResult.AddVoiceReminder -> {
+                        addReminder(fast.title, fast.minutesFromNow)
+                        val msg = "Done! ${fast.minutesFromNow} minute baad '${fast.title}' ka reminder set kar diya."
+                        OrbStateBus.setSituation(SituationMood.ALARM_TIMER, detail = fast.title)
+                        dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
+                        voiceOut.enqueueSentence(msg)
+                        return@launch
+                    }
+                    is FastIntentResult.AddVoiceTodo -> {
+                        addTodo(fast.title)
+                        dao.insertMemoryFact(MemoryFactEntity(key = "todo_note", value = fast.title))
+                        val msg = "Theek hai, '${fast.title}' maine to-do list may yaad rakh liya hai."
+                        OrbStateBus.setSituation(SituationMood.SUCCESS, detail = fast.title)
+                        dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
+                        voiceOut.enqueueSentence(msg)
+                        return@launch
+                    }
+                    FastIntentResult.ListVoiceTodosAndReminders -> {
+                        val pendingTodos = dao.getPendingTodos()
+                        val pendingReminders = dao.getPendingReminders()
+                        val parts = buildList {
+                            if (pendingTodos.isNotEmpty()) {
+                                add("To-do may: ${pendingTodos.take(5).joinToString(", ") { it.title }}")
+                            }
+                            if (pendingReminders.isNotEmpty()) {
+                                add("Reminders may: ${pendingReminders.take(4).joinToString(", ") { it.title }}")
+                            }
+                        }
+                        val msg = if (parts.isEmpty()) "Abhi koi pending to-do ya reminder nahi hai." else parts.joinToString(". ")
+                        OrbStateBus.setSituation(SituationMood.CALENDAR, detail = "Tasks & Reminders")
+                        dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
+                        voiceOut.enqueueSentence(msg)
+                        return@launch
+                    }
+                    is FastIntentResult.ReplayTrainedTask -> {
+                        val task = dao.getAllTrainedTasks().firstOrNull { it.id == fast.taskId }
+                        if (task != null) replayTrainedTask(task)
+                        return@launch
+                    }
+                    FastIntentResult.TriggerSos -> {
+                        startSosCountdown()
+                        return@launch
+                    }
+                    FastIntentResult.NotMatched -> Unit
+                }
+
+                // Step 2: Check specialized domain pipelines before general streaming chat
+                val lower = text.lowercase()
+
+                // Usage report
+                if (lower.contains("usage report") || lower.contains("screen time")) {
+                    val report = AiRouter.cleanAiReplyText(monitorManager.buildUsageReportHinglish())
+                    OrbStateBus.setSituation(SituationMood.MONITOR_ALERT)
+                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = report))
+                    voiceOut.enqueueSentence(report)
+                    return@launch
+                }
+
+                // Morning Brief
+                if (lower.containsAny("morning brief", "subah ka update", "aaj ka brief")) {
+                    OrbStateBus.setSituation(SituationMood.MORNING_SUN, detail = "Morning Brief...")
+                    voiceOut.enqueueSentence("Haan, aaj ka morning brief sunata hu.")
+                    val city = locationHelper.getCityNameOrDefault("Delhi")
+                    val wx = externalTools.fetchWeatherPrefetch(city)
+                    val cal = deviceTools.readTodayCalendarEvents()
+                    val headlines = externalTools.fetchNewsHeadlines()
+                    val pendingTodos = dao.getPendingTodos()
+                    val todoSummary = if (pendingTodos.isEmpty()) "" else "Aaj ke ${pendingTodos.size} pending kaam bhi hai."
+                    val brief = AiRouter.cleanAiReplyText("Good morning ${config.value.userName}! $wx. $cal. $todoSummary $headlines")
+                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = brief))
+                    voiceOut.enqueueSentence(brief.take(320))
+                    return@launch
+                }
+
+                // Voice-editable UI & Wake Word customization (with undo snapshot)
+                if (lower.containsAny("chat chhupao", "hide chat")) {
+                    snapshotCurrentUi("Voice hide chat")
+                    configStore.updateConfig { it.copy(showChatOnHome = false) }
+                    val msg = "showChatOnHome = false"
+                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
+                    voiceOut.enqueueSentence("Home screen se chat chhupa di hai.")
+                    return@launch
+                }
+                if (lower.containsAny("chat dikhao", "show chat")) {
+                    snapshotCurrentUi("Voice show chat")
+                    configStore.updateConfig { it.copy(showChatOnHome = true) }
+                    val msg = "showChatOnHome = true"
+                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
+                    voiceOut.enqueueSentence("Home screen par chat dikha di hai.")
+                    return@launch
+                }
+                if (lower.containsAny("font bada", "text bada")) {
+                    snapshotCurrentUi("Voice font+")
+                    val next = (config.value.fontScaleMultiplier + 0.15f).coerceAtMost(1.4f)
+                    configStore.updateConfig { it.copy(fontScaleMultiplier = next) }
+                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = "fontScale = ${"%.2f".format(next)}"))
+                    voiceOut.enqueueSentence("Font thoda bada kar diya hai.")
+                    return@launch
+                }
+                val wakeMatch = Regex("(?i)wake word\\s+([a-zA-Z]+)").find(text)
+                if (wakeMatch != null) {
+                    val newWake = wakeMatch.groupValues[1].lowercase().trim()
+                    if (newWake.length >= 3) {
+                        configStore.updateConfig { it.copy(wakeWord = newWake) }
+                        voiceIn.setWakeWord(newWake)
+                        dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = "wake = $newWake"))
+                        voiceOut.enqueueSentence("Wake word ab $newWake set kar diya hai.")
+                        return@launch
+                    }
+                }
+                val titleMatch = Regex("(?i)title\\s+(.+?)\\s+(?:rakho|karo|set)$").find(text)
+                if (titleMatch != null) {
+                    val nextTitle = titleMatch.groupValues[1].trim().take(24)
+                    if (nextTitle.isNotBlank()) {
+                        snapshotCurrentUi("Voice title change")
+                        configStore.updateConfig { it.copy(title = nextTitle) }
+                        dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = "title = $nextTitle"))
+                        voiceOut.enqueueSentence("Title $nextTitle kar diya hai.")
+                        return@launch
+                    }
+                }
+
+                // YouTube OAuth, Analytics & Comments
+                if (lower.contains("youtube login")) {
+                    OrbStateBus.setSituation(SituationMood.YOUTUBE)
+                    voiceOut.enqueueSentence("YouTube login browser khol raha hu, permission allow kar do.")
+                    val res = youtubeManager.startLoopbackOAuthFlow()
+                    val msg = res.getOrElse { it.message ?: "YouTube login fail hua" }
+                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
+                    voiceOut.enqueueSentence(msg)
+                    return@launch
+                }
+                if (lower.contains("youtube") && lower.containsAny("comment", "comments")) {
+                    fetchYouTubeComments()
+                    return@launch
+                }
+                if (lower.contains("youtube") && (lower.contains("report") || lower.contains("analytics") || lower.contains("views"))) {
+                    OrbStateBus.setSituation(SituationMood.YOUTUBE)
+                    voiceOut.enqueueSentence("Haan, channel ka data dekhta hu.")
+                    val res = youtubeManager.fetchWeeklyReport()
+                    val msg = res.fold(
+                        onSuccess = {
+                            _youtubeReport.value = it
+                            "Pichhle hafte ${it.views} views aur ${it.subscribersGained} naye subscribers aaye. ${it.hinglishSummary}"
+                        },
+                        onFailure = { it.message ?: "YouTube analytics error" }
+                    )
+                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
+                    voiceOut.enqueueSentence(msg)
+                    return@launch
+                }
+
+                // GitHub revert last SAIM commit
+                if (lower.contains("pichla badlav wapas") || lower.contains("revert commit")) {
+                    OrbStateBus.setSituation(SituationMood.GITHUB_COMMIT)
+                    val approved = requestConfirmation("Kya main pichhla GitHub commit revert kar du?")
+                    if (!approved) {
+                        dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = "Revert cancel kar diya."))
+                        return@launch
+                    }
+                    val res = githubManager.revertLastJarvisCommit()
+                    val msg = res.getOrElse { "Revert fail: ${it.message}" }
+                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
+                    voiceOut.enqueueSentence(msg)
+                    return@launch
+                }
+
+                // Camera Vision quick voice trigger
+                if (lower.containsAny("camera se dekho", "camera vision", "photo khich ke dekho", "what is this in camera")) {
+                    launchCameraVision("Explain what you see in this photo in crisp Hinglish.")
+                    return@launch
+                }
+
+                // Meta (Instagram / FB) stats
+                if (lower.containsAny("instagram stats", "meta report", "meta stats", "insta followers")) {
+                    fetchMetaStats()
+                    return@launch
+                }
+
+                // YouTube Playlists
+                if (lower.contains("youtube") && lower.contains("playlist")) {
+                    fetchYouTubePlaylists()
+                    return@launch
+                }
+
+                // GitHub self-mod ("ye feature jodo" / "ye badlav karo")
+                if (lower.contains("ye feature jodo") || lower.contains("ye badlav karo") || lower.contains("github commit")) {
+                    OrbStateBus.setSituation(SituationMood.GITHUB_COMMIT)
+                    val approved = requestConfirmation("GitHub repo may code change commit karu: '$text'?")
+                    if (!approved) {
+                        dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = "Theek hai, GitHub commit cancel kar diya."))
+                        return@launch
+                    }
+                    voiceOut.enqueueSentence("Code badal ke commit kar raha hu.")
+                    val res = githubManager.proposeAndCommit(text)
+                    val msg = res.getOrElse { "GitHub error: ${it.message}" }
+                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
+                    voiceOut.enqueueSentence(msg)
+                    if (res.isSuccess) {
+                        val build = githubManager.pollAndAutoFixBuild(text, maxAttempts = 3) { progress ->
+                            OrbStateBus.setSituation(SituationMood.GITHUB_BUILD, detail = progress)
+                        }
+                        if (build != null) {
+                            val bMsg = if (build.conclusion == "success") "Build ready ho gayi! Creator tab se APK install kar sakte ho." else "Build ${build.conclusion} hui: ${build.htmlUrl}"
+                            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = bMsg))
+                            voiceOut.enqueueSentence(bMsg)
                         }
                     }
-                )
+                    return@launch
+                }
 
-                val sayText = AiRouter.cleanAiReplyText(rawReply).ifBlank { rawReply.trim() }
-                val mood = OrbStateBus.resolveEmojiForTextSituation(sayText)
+                // Video editing coaching via voice (strictly clean coaching—no clutter UI)
+                if (lower.containsAny("video edit", "video ko edit", "video editing", "reel edit", "capcut", "vn edit", "retention", "editing me help", "edit krne me help", "edit karne me help", "edit karne me madad")) {
+                    OrbStateBus.setSituation(SituationMood.YOUTUBE, detail = "Editing Coach")
+                    voiceOut.enqueueSentence("Haan, video editing tips deta hu.")
+                    val coachPrompt = """
+                        You are SAIM Viral Video Editing Coach. Output ONLY clean conversational Romanized Hinglish spoken advice (NO markdown, NO bullet symbols, NO arrows, NO brackets, NO emojis).
+                        Give crisp practical coaching on 2-second hook, cut rhythm, captions, pacing, and viewer retention for: "$text"
+                    """.trimIndent()
+                    val reply = AiRouter.cleanAiReplyText(aiRouter.generateCodeOrAnalysis(coachPrompt))
+                    _creatorOutput.value = reply
+                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = reply))
+                    voiceOut.enqueueSentence(reply.take(320))
+                    return@launch
+                }
 
-                OrbStateBus.setSituation(mood, detail = sayText.take(40))
-                dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = sayText, emoji = mood.primaryEmoji))
-            } catch (e: Exception) {
-                OrbStateBus.setRunState(JarvisRunState.ERROR, e.message ?: "AI error")
-                val errMsg = "⚠️ AI response fail hua: ${e.localizedMessage ?: "Network/App Check error"}"
-                configStore.updateConfig { it.copy(lastError = errMsg) }
-                dao.insertChatMessage(ChatMessageEntity(role = "warning", text = errMsg, emoji = "⚠️"))
+                // Coding request (`code_write` / `code_edit`)
+                if (lower.containsAny("code likho", "write code", "function banao", "debug karo", "code edit", "ise edit karo", "update last code")) {
+                    OrbStateBus.setSituation(SituationMood.CODE, detail = "Coding...")
+                    voiceOut.enqueueSentence("Code taiyar kar raha hu.")
+                    val prompt = if (lower.containsAny("code edit", "ise edit karo", "update last code") && _lastGeneratedCode.value.isNotBlank()) {
+                        "Edit this existing code according to instruction '$text'. Return complete updated code:\n${_lastGeneratedCode.value}"
+                    } else {
+                        "Write clean, complete code for: $text"
+                    }
+                    val code = aiRouter.generateCodeOrAnalysis(prompt)
+                    _lastGeneratedCode.value = code
+                    copyToClipboard(code)
+                    val summary = "Code taiyar karke clipboard par copy kar diya hai, Creator tab may bhi dekh sakte ho."
+                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = "$summary\n\n$code"))
+                    voiceOut.enqueueSentence(summary)
+                    return@launch
+                }
+
+                // Memory forget ("bhool jao")
+                if (lower.contains("bhool jao") || lower.contains("forget ")) {
+                    val target = text.replace(Regex("(?i)(bhool jao|forget)"), "").trim()
+                    val removed = if (target.isNotBlank()) dao.forgetMemoryMatching(target) else 0
+                    val reply = if (removed > 0) "Theek hai, wo baat maine bhula di." else "Aisi koi baat meri memory may nahi mili."
+                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = reply))
+                    voiceOut.enqueueSentence(reply)
+                    return@launch
+                }
+
+                // Phone Agent multi-step task
+                if (lower.containsAny("bhejo", "send ", "order ", "search on ", "play on ", "tap ", "scroll ", "click ", "settings me")) {
+                    OrbStateBus.setRunState(JarvisRunState.THINKING, "Planning phone control...")
+                    val result = AiRouter.cleanAiReplyText(
+                        phoneAgent.runGoal(
+                            goal = text,
+                            maxSteps = config.value.agentMaxSteps,
+                            onStepNote = { note -> OrbStateBus.setSituation(SituationMood.PHONE_AGENT, detail = note) },
+                            onNeedsRiskConfirmation = { msg -> requestConfirmation(msg) }
+                        )
+                    )
+                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = result))
+                    voiceOut.enqueueSentence(result)
+                    return@launch
+                }
+
+                // Step 3: General Streaming Hinglish Chat (with Weather / News Prefetch)
+                OrbStateBus.setRunState(JarvisRunState.THINKING, "Soch raha hu...")
+                try {
+                    val prefetched = buildPrefetchIfNeeded(lower)
+                    val screen = liveScreen.value
+                    val memFacts = dao.getAllMemoryFacts().take(10).joinToString("; ") { "${it.key}=${it.value}" }
+                    val history = dao.getRecentChatMessages(6).reversed().joinToString("\n") { "${it.role}: ${it.text}" }
+                    val dynamicCtx = buildString {
+                        appendLine("Time: ${java.text.SimpleDateFormat("h:mm a, EEEE", java.util.Locale.getDefault()).format(java.util.Date())}")
+                        appendLine("Current screen: ${screen.appLabel} (${screen.packageName}), isHome=${screen.isHomeScreen}")
+                        appendLine("User name: ${config.value.userName}")
+                        if (memFacts.isNotBlank()) appendLine("Memory: $memFacts")
+                        if (prefetched.isNotBlank()) appendLine("Prefetched data: $prefetched")
+                    }
+
+                    val rawReply = aiRouter.streamChatHinglish(
+                        dynamicContext = dynamicCtx,
+                        historyText = history,
+                        userMessage = text,
+                        onSentenceReady = { sentence ->
+                            val cleanSentence = AiRouter.cleanAiReplyText(sentence)
+                            if (cleanSentence.isNotBlank()) {
+                                voiceOut.enqueueSentence(cleanSentence)
+                            }
+                        }
+                    )
+
+                    val sayText = AiRouter.cleanAiReplyText(rawReply).ifBlank { rawReply.trim() }
+                    val mood = OrbStateBus.resolveSituationMood(sayText)
+
+                    OrbStateBus.setSituation(mood, detail = sayText.take(40))
+                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = sayText))
+                } catch (e: Exception) {
+                    OrbStateBus.setRunState(JarvisRunState.ERROR, e.message ?: "AI error")
+                    val errMsg = "AI response fail hua: ${e.localizedMessage ?: "Network/App Check error"}"
+                    configStore.updateConfig { it.copy(lastError = errMsg) }
+                    dao.insertChatMessage(ChatMessageEntity(role = "warning", text = errMsg))
+                }
+            } finally {
+                voiceIn.ensureResumeIfConversationIdle(voiceOut.isSpeaking.value)
             }
         }
     }
@@ -786,7 +795,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         sosJob?.cancel()
         sosJob = viewModelScope.launch {
             OrbStateBus.setSituation(SituationMood.SOS_SIREN, detail = "SOS in 6s")
-            voiceOut.enqueueSentence("इमरजेंसी एसओएस 6 सेकंड में भेज रहा हूँ, रोकने के लिए कैंसल दबाओ।")
+            voiceOut.enqueueSentence("Emergency SOS 6 second may bhej raha hu, rokne ke liye cancel dabao.")
             for (s in 6 downTo 1) {
                 _sosCountdown.value = s
                 delay(1000L)
@@ -797,10 +806,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             val contacts = config.value.sosTrustedContacts
             val sent = externalTools.sendSosSms(
                 contacts,
-                "EMERGENCY SOS from ${config.value.userName} via Jarvis! Please call immediately.$locSuffix"
+                "EMERGENCY SOS from ${config.value.userName} via SAIM! Please call immediately.$locSuffix"
             )
-            val msg = if (sent > 0) "SOS अलर्ट $sent कॉन्टैक्ट्स को भेज दिया।" else "SOS कॉन्टैक्ट्स सेटिंग्स में सेव नहीं हैं!"
-            dao.insertChatMessage(ChatMessageEntity(role = "warning", text = msg, emoji = "🆘"))
+            val msg = if (sent > 0) "SOS alert $sent contacts ko bhej diya hai." else "SOS contacts settings may save nahi hai!"
+            dao.insertChatMessage(ChatMessageEntity(role = "warning", text = msg))
             voiceOut.enqueueSentence(msg)
         }
     }
@@ -845,9 +854,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val cur = configStore.getConfig()
             if (cmd.queryOnly) {
-                val msg = "तुम्हारी डेली स्क्रीन लिमिट ${cur.dailyScreenLimitMin} मिनट, इंस्टा लिमिट ${cur.instaLimitMin} मिनट, और क्वाइट आवर्स ${cur.quietStartHour} बजे से ${cur.quietEndHour} बजे तक सेट हैं।"
+                val msg = "Tumhari daily screen limit ${cur.dailyScreenLimitMin} minute, Insta limit ${cur.instaLimitMin} minute, aur quiet hours ${cur.quietStartHour} baje se ${cur.quietEndHour} baje tak set hai."
                 OrbStateBus.setSituation(SituationMood.MONITOR_ALERT, detail = "Screen Limits")
-                dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg, emoji = "⏱️"))
+                dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
                 voiceOut.enqueueSentence(msg)
                 return@launch
             }
@@ -864,14 +873,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             val msg = when {
-                cmd.dailyLimitMin != null -> "डेली स्क्रीन लिमिट ${nextDaily} मिनट सेट कर दी।"
-                cmd.instaLimitMin != null -> "इंस्टाग्राम लिमिट ${nextInsta} मिनट सेट कर दी।"
-                cmd.quietStartHour == 0 && cmd.quietEndHour == 0 -> "क्वाइट आवर्स बंद कर दिए हैं।"
-                cmd.quietStartHour != null -> "क्वाइट आवर्स ${nextQuietStart} बजे से ${nextQuietEnd} बजे तक सेट कर दिए।"
-                else -> "लिमिट्स अपडेट कर दी हैं।"
+                cmd.dailyLimitMin != null -> "Daily screen limit ${nextDaily} minute set kar di."
+                cmd.instaLimitMin != null -> "Instagram limit ${nextInsta} minute set kar di."
+                cmd.quietStartHour == 0 && cmd.quietEndHour == 0 -> "Quiet hours band kar diye hai."
+                cmd.quietStartHour != null -> "Quiet hours ${nextQuietStart} baje se ${nextQuietEnd} baje tak set kar diye."
+                else -> "Limits update kar di hai."
             }
             OrbStateBus.setSituation(SituationMood.SETTINGS_GEAR, detail = "Limits updated")
-            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg, emoji = "⏱️"))
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
             voiceOut.enqueueSentence(msg)
         }
     }
@@ -959,7 +968,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val access = JarvisAccess.instance
             if (access == null) {
-                dao.insertChatMessage(ChatMessageEntity(role = "warning", text = "⚠️ Control test fail: SAIM Accessibility service on nahi hai.", emoji = "⚠️"))
+                dao.insertChatMessage(ChatMessageEntity(role = "warning", text = "Control test fail: SAIM Accessibility service on nahi hai."))
                 return@launch
             }
             OrbStateBus.setSituation(SituationMood.PHONE_AGENT, detail = "Control Test: Opening Settings")
@@ -967,8 +976,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             ctx.startActivity(intent)
             delay(1000L)
             val scrolled = access.scrollDirection("DOWN")
-            val msg = if (scrolled) "✅ Control test pass: Settings khol ke scroll kar diya!" else "⚠️ Control test: Settings khula par scroll fail hua."
-            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg, emoji = if (scrolled) "✅" else "⚠️"))
+            val msg = if (scrolled) "Control test pass: Settings khol ke scroll kar diya!" else "Control test: Settings khula par scroll fail hua."
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
             voiceOut.enqueueSentence(msg)
         }
     }
@@ -1021,7 +1030,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 val res = aiRouter.generateVisionAnalysis(prompt, bitmap)
                 _creatorOutput.value = res
-                dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = res, emoji = "👁️"))
+                dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = res))
             } catch (e: Exception) {
                 _creatorOutput.value = "Vision error: ${e.message}"
             }
@@ -1056,9 +1065,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun uploadYouTubeVideo(videoUri: Uri, title: String, description: String, tagsCsv: String, publishAtIso: String?) {
         viewModelScope.launch {
-            val approved = requestConfirmation("YouTube par video upload karun: '$title'?")
+            val approved = requestConfirmation("YouTube par video upload karu: '$title'?")
             if (!approved) {
-                dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = "YouTube upload cancel kar diya.", emoji = "🛑"))
+                dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = "YouTube upload cancel kar diya."))
                 return@launch
             }
             OrbStateBus.setSituation(SituationMood.YOUTUBE, detail = "Uploading video...")
@@ -1071,7 +1080,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             )
             val msg = res.getOrElse { "Upload error: ${it.message}" }
             _creatorOutput.value = msg
-            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg, emoji = "▶️"))
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
             voiceOut.enqueueSentence(msg)
         }
     }
@@ -1084,13 +1093,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     _youtubeComments.value = list
                     _youtubeCommentsSummary.value = summary
                     _creatorOutput.value = summary
-                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = summary, emoji = "💬"))
+                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = summary))
                     voiceOut.enqueueSentence(summary.take(240))
                 },
                 onFailure = { err ->
                     val msg = "Comments error: ${err.message}"
                     _creatorOutput.value = msg
-                    dao.insertChatMessage(ChatMessageEntity(role = "warning", text = msg, emoji = "⚠️"))
+                    dao.insertChatMessage(ChatMessageEntity(role = "warning", text = msg))
                 }
             )
         }
@@ -1099,12 +1108,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun replyToYouTubeComment(commentId: String, replyText: String) {
         if (commentId.isBlank() || replyText.isBlank()) return
         viewModelScope.launch {
-            val approved = requestConfirmation("YouTube comment par ye reply post karun: '$replyText'?")
+            val approved = requestConfirmation("YouTube comment par ye reply post karu: '$replyText'?")
             if (!approved) return@launch
             val msg = youtubeManager.postCommentReply(commentId, replyText)
                 .getOrElse { "Reply error: ${it.message}" }
             _creatorOutput.value = msg
-            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg, emoji = "▶️"))
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
             voiceOut.enqueueSentence(msg)
         }
     }
@@ -1115,7 +1124,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             val msg = youtubeManager.setVideoThumbnail(videoId, imageUri)
                 .getOrElse { "Thumbnail upload error: ${it.message}" }
             _creatorOutput.value = msg
-            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg, emoji = "🖼️"))
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
             voiceOut.enqueueSentence(msg)
         }
     }
@@ -1125,7 +1134,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             OrbStateBus.setSituation(SituationMood.YOUTUBE, detail = "Fetching playlists...")
             val msg = youtubeManager.fetchPlaylists().getOrElse { "Playlist error: ${it.message}" }
             _creatorOutput.value = msg
-            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg, emoji = "▶️"))
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
             voiceOut.enqueueSentence(msg)
         }
     }
@@ -1135,7 +1144,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             OrbStateBus.setSituation(SituationMood.FIRE_HYPE, detail = "Fetching Meta stats...")
             val msg = youtubeManager.fetchMetaStats().getOrElse { "Meta error: ${it.message}" }
             _creatorOutput.value = msg
-            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg, emoji = "🔥"))
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
             voiceOut.enqueueSentence(msg)
         }
     }
@@ -1159,14 +1168,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun addCalendarEventQuick(title: String) {
         if (title.isBlank()) return
         val ok = deviceTools.insertCalendarEvent(title.trim(), System.currentTimeMillis() + 3_600_000L)
-        val msg = if (ok) "Calendar me '$title' (1 hr baad) add kar diya!" else "Calendar write permission allow karo Settings me."
+        val msg = if (ok) "Calendar may '$title' (1 hour baad) add kar diya hai!" else "Calendar write permission allow karo Settings may."
         viewModelScope.launch {
-            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg, emoji = "📅"))
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
         }
     }
 
     fun previewMood(mood: SituationMood) {
-        OrbStateBus.setSituation(mood, detail = "${mood.primaryEmoji} ${mood.name}")
+        OrbStateBus.setSituation(mood, detail = mood.name)
     }
 
     private fun copyToClipboard(text: String) {

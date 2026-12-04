@@ -59,10 +59,11 @@ class VoiceInputManager(
     private var voskService: SpeechService? = null
     private var speechRecognizer: SpeechRecognizer? = null
     private var voskStartJob: Job? = null
+    private var commandStartJob: Job? = null
     private var downloadJob: Job? = null
 
     private var wakeWord = "saim"
-    private var followUpWindowUntilMs = 0L
+    private var recognitionLanguage = "en-IN"
     private var partialStabilityJob: Job? = null
     private var lastPartialText = ""
     private var lastTranscriptEmitMs = 0L
@@ -72,6 +73,18 @@ class VoiceInputManager(
 
     @Volatile
     private var isWakingUp = false
+
+    @Volatile
+    private var isConversationActive = false
+
+    @Volatile
+    private var silentListenAttempts = 0
+
+    @Volatile
+    private var transientErrorRetries = 0
+
+    @Volatile
+    private var voskBusyRetries = 0
 
     @Volatile
     private var lastWakeTriggerMs = 0L
@@ -84,6 +97,13 @@ class VoiceInputManager(
 
     fun setWakeWord(word: String) {
         wakeWord = word.lowercase().trim().ifBlank { "saim" }
+    }
+
+    fun setRecognitionLanguage(styleKey: String) {
+        recognitionLanguage = when (styleKey) {
+            "SHUDDH_HINDI", "BHOJPURI", "HARYANVI", "PUNJABI_MIX", "MARATHI_MIX" -> "hi-IN"
+            else -> "en-IN"
+        }
     }
 
     fun enableWakeWordAfterCommand(wake: String) {
@@ -99,12 +119,14 @@ class VoiceInputManager(
         }
         _isListeningEngineRunning.value = true
         isWakingUp = false
+        isConversationActive = false
+        silentListenAttempts = 0
         val modelDir = File(context.filesDir, "vosk/vosk-model-small-en-us-0.15")
         if (isValidVoskModelDir(modelDir)) {
             startVoskWithModel(modelDir)
         } else {
             downloadVoskModelAsync(File(context.filesDir, "vosk")) { loadedDir ->
-                if (loadedDir != null && _isListeningEngineRunning.value) {
+                if (loadedDir != null && _isListeningEngineRunning.value && !isConversationActive) {
                     startVoskWithModel(loadedDir)
                 }
             }
@@ -112,26 +134,39 @@ class VoiceInputManager(
     }
 
     fun wakeImmediatelyForCommand(followUpSeconds: Int = 25, keepWakeArmedAfter: Boolean = false) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            OrbStateBus.setRunState(JarvisRunState.ERROR, "Mic permission required")
+            return
+        }
         if (keepWakeArmedAfter) {
             _isListeningEngineRunning.value = true
         }
         isWakingUp = true
+        isConversationActive = true
+        silentListenAttempts = 0
+        transientErrorRetries = 0
         lastWakeTriggerMs = SystemClock.elapsedRealtime()
         vibrate40ms()
-        OrbStateBus.setRunState(JarvisRunState.WAKE, "Sun raha hoon...")
-        followUpWindowUntilMs = System.currentTimeMillis() + (followUpSeconds * 1000L)
+        OrbStateBus.setRunState(JarvisRunState.WAKE, "Sun raha hu...")
 
-        scope.launch {
+        commandStartJob?.cancel()
+        voskStartJob?.cancel()
+        commandStartJob = scope.launch {
+            stopGoogleRecognition()
             withContext(Dispatchers.IO) {
                 stopVoskInternal()
             }
-            delay(80L)
+            // Wait 220ms so Android AudioRecord releases hardware cleanly before SpeechRecognizer opens
+            delay(220L)
             isWakingUp = false
-            startGoogleCommandRecognition()
+            if (isConversationActive) {
+                startGoogleCommandRecognition(delayBeforeStartMs = 0L)
+            }
         }
     }
 
     fun pauseForSpeech() {
+        commandStartJob?.cancel()
         stopGoogleRecognition()
         restoreBeepStreams()
         scope.launch(Dispatchers.IO) {
@@ -140,23 +175,60 @@ class VoiceInputManager(
     }
 
     fun resumeAfterSpeech(followUpSeconds: Int = 25) {
-        if (!_isListeningEngineRunning.value) return
-        if (System.currentTimeMillis() < followUpWindowUntilMs) {
-            startGoogleCommandRecognition()
+        if (isConversationActive) {
+            // Reset consecutive silent attempt count whenever a turn finishes and resume continuous listening
+            silentListenAttempts = 0
+            transientErrorRetries = 0
+            startGoogleCommandRecognition(delayBeforeStartMs = 160L)
+            return
+        }
+        if (!_isListeningEngineRunning.value) {
+            OrbStateBus.setRunState(JarvisRunState.IDLE, "Ready")
+            return
+        }
+        val modelDir = File(context.filesDir, "vosk/vosk-model-small-en-us-0.15")
+        if (isValidVoskModelDir(modelDir)) {
+            startVoskWithModel(modelDir, initialDelayMs = 240L)
         } else {
+            startAlwaysOnWakeWord(wakeWord)
+        }
+    }
+
+    fun ensureResumeIfConversationIdle(isSpeaking: Boolean) {
+        if (isSpeaking) return
+        if (isConversationActive && speechRecognizer == null && commandStartJob?.isActive != true) {
+            resumeAfterSpeech()
+        } else if (!isConversationActive && _isListeningEngineRunning.value && voskService == null && voskStartJob?.isActive != true) {
+            resumeAfterSpeech()
+        }
+    }
+
+    fun endConversationToStandby() {
+        isConversationActive = false
+        silentListenAttempts = 0
+        transientErrorRetries = 0
+        commandStartJob?.cancel()
+        stopGoogleRecognition()
+        restoreBeepStreams()
+        if (_isListeningEngineRunning.value) {
             val modelDir = File(context.filesDir, "vosk/vosk-model-small-en-us-0.15")
             if (isValidVoskModelDir(modelDir)) {
-                startVoskWithModel(modelDir)
+                startVoskWithModel(modelDir, initialDelayMs = 240L)
             } else {
                 startAlwaysOnWakeWord(wakeWord)
             }
+        } else {
+            OrbStateBus.setRunState(JarvisRunState.IDLE, "Conversation band")
         }
     }
 
     fun stopAll() {
         _isListeningEngineRunning.value = false
         isWakingUp = false
-        followUpWindowUntilMs = 0L
+        isConversationActive = false
+        silentListenAttempts = 0
+        transientErrorRetries = 0
+        commandStartJob?.cancel()
         partialStabilityJob?.cancel()
         voskStartJob?.cancel()
         downloadJob?.cancel()
@@ -173,12 +245,13 @@ class VoiceInputManager(
             File(dir, "conf/mfcc.conf").exists() &&
             File(dir, "am/final.mdl").exists()
 
-    private fun startVoskWithModel(modelDir: File) {
+    private fun startVoskWithModel(modelDir: File, initialDelayMs: Long = 0L) {
         voskStartJob?.cancel()
         voskStartJob = scope.launch(Dispatchers.IO) {
             try {
+                if (initialDelayMs > 0L) delay(initialDelayMs)
                 stopVoskInternal()
-                if (!_isListeningEngineRunning.value) return@launch
+                if (!_isListeningEngineRunning.value || isConversationActive || isWakingUp) return@launch
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                     OrbStateBus.setRunState(JarvisRunState.ERROR, "Mic permission required")
                     return@launch
@@ -189,10 +262,10 @@ class VoiceInputManager(
                     voskModel = Model(modelDir.absolutePath)
                 }
 
-                // Open-vocabulary small English model avoids [unk] swallowing Indian-accent "Jarvis"
                 val rec = Recognizer(voskModel, 16000.0f)
                 val service = SpeechService(rec, 16000.0f)
                 voskService = service
+                voskBusyRetries = 0
                 service.startListening(object : VoskListener {
                     override fun onPartialResult(hypothesis: String?) {
                         checkWakeHypothesis(hypothesis)
@@ -208,33 +281,42 @@ class VoiceInputManager(
 
                     override fun onError(exception: Exception?) {
                         val msg = exception?.localizedMessage ?: "Mic busy"
-                        OrbStateBus.setRunState(JarvisRunState.ERROR, "Wake mic: $msg")
-                        if (_isListeningEngineRunning.value && !isWakingUp) {
+                        if (_isListeningEngineRunning.value && !isWakingUp && !isConversationActive) {
+                            voskBusyRetries++
+                            if (voskBusyRetries > 2) {
+                                OrbStateBus.setRunState(JarvisRunState.ERROR, "Wake mic: $msg")
+                            }
                             mainHandler.postDelayed({
-                                if (_isListeningEngineRunning.value && !isWakingUp) {
+                                if (_isListeningEngineRunning.value && !isWakingUp && !isConversationActive) {
                                     startAlwaysOnWakeWord(wakeWord)
                                 }
-                            }, 1800L)
+                            }, if (voskBusyRetries <= 2) 500L else 1800L)
                         }
                     }
 
                     override fun onTimeout() {
-                        if (_isListeningEngineRunning.value && !isWakingUp) {
+                        if (_isListeningEngineRunning.value && !isWakingUp && !isConversationActive) {
                             startAlwaysOnWakeWord(wakeWord)
                         }
                     }
                 })
                 OrbStateBus.setRunState(JarvisRunState.IDLE, "Wake '$wakeWord' ON — bolo '$wakeWord'")
             } catch (e: Exception) {
-                OrbStateBus.setRunState(JarvisRunState.ERROR, "Vosk init fail: ${e.message}")
+                if (voskBusyRetries < 2 && _isListeningEngineRunning.value && !isConversationActive) {
+                    voskBusyRetries++
+                    delay(450L)
+                    startVoskWithModel(modelDir)
+                } else {
+                    OrbStateBus.setRunState(JarvisRunState.ERROR, "Vosk init fail: ${e.message}")
+                }
             }
         }
     }
 
     private fun checkWakeHypothesis(jsonStr: String?) {
-        if (jsonStr.isNullOrBlank() || isWakingUp || !_isListeningEngineRunning.value) return
+        if (jsonStr.isNullOrBlank() || isWakingUp || isConversationActive || !_isListeningEngineRunning.value) return
         val now = SystemClock.elapsedRealtime()
-        if (now - lastWakeTriggerMs < 2000L) return
+        if (now - lastWakeTriggerMs < 1800L) return
 
         val text = runCatching {
             val obj = JSONObject(jsonStr)
@@ -263,118 +345,196 @@ class VoiceInputManager(
         }
     }
 
-    private fun startGoogleCommandRecognition() {
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            OrbStateBus.setRunState(JarvisRunState.ERROR, "SpeechRecognizer unavailable")
-            return
-        }
-        muteBeepStreams()
-        stopGoogleRecognition()
-        OrbStateBus.setRunState(JarvisRunState.LISTENING, "Boliye...")
-        lastTranscriptEmitMs = 0L
-        lastPartialText = ""
-        OrbStateBus.setTranscript("")
+    private fun startGoogleCommandRecognition(delayBeforeStartMs: Long = 0L) {
+        commandStartJob?.cancel()
+        commandStartJob = scope.launch {
+            val hadExisting = speechRecognizer != null
+            stopGoogleRecognition()
+            val waitMs = maxOf(delayBeforeStartMs, if (hadExisting) 140L else 0L)
+            if (waitMs > 0L) delay(waitMs)
+            if (!isConversationActive) return@launch
 
-        val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
-        speechRecognizer = recognizer
-
-        recognizer.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {
-                OrbStateBus.setRunState(JarvisRunState.LISTENING, "Sun raha hoon...")
+            if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+                isConversationActive = false
+                OrbStateBus.setRunState(JarvisRunState.ERROR, "SpeechRecognizer unavailable")
+                return@launch
             }
 
-            override fun onBeginningOfSpeech() {}
+            muteBeepStreams()
+            val attemptNum = (silentListenAttempts + 1).coerceAtMost(MAX_SILENT_LISTEN_RETRIES)
+            val listenLabel = if (attemptNum <= 1) "Sun raha hu..." else "Sun raha hu ($attemptNum/$MAX_SILENT_LISTEN_RETRIES)..."
+            OrbStateBus.setRunState(JarvisRunState.LISTENING, listenLabel)
+            lastTranscriptEmitMs = 0L
+            lastPartialText = ""
+            OrbStateBus.setTranscript("")
 
-            override fun onRmsChanged(rmsdB: Float) {
-                val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
-                OrbStateBus.setAudioLevel(normalized)
-            }
+            try {
+                val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
+                speechRecognizer = recognizer
+                var sessionHandled = false
 
-            override fun onBufferReceived(buffer: ByteArray?) {}
-
-            override fun onEndOfSpeech() {
-                OrbStateBus.setAudioLevel(0f)
-            }
-
-            override fun onError(error: Int) {
-                partialStabilityJob?.cancel()
-                restoreBeepStreams()
-                OrbStateBus.setAudioLevel(0f)
-                if (_isListeningEngineRunning.value && System.currentTimeMillis() < followUpWindowUntilMs) {
-                    if (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || error == SpeechRecognizer.ERROR_NO_MATCH) {
-                        followUpWindowUntilMs = 0L
-                        resumeAfterSpeech()
-                    } else {
-                        OrbStateBus.setRunState(JarvisRunState.ERROR, "MIC err $error")
-                        mainHandler.postDelayed({
-                            followUpWindowUntilMs = 0L
-                            resumeAfterSpeech()
-                        }, 1000L)
+                recognizer.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        transientErrorRetries = 0
+                        OrbStateBus.setRunState(JarvisRunState.LISTENING, listenLabel)
                     }
-                } else {
-                    resumeAfterSpeech()
-                }
-            }
 
-            override fun onResults(results: Bundle?) {
-                partialStabilityJob?.cancel()
-                restoreBeepStreams()
-                OrbStateBus.setAudioLevel(0f)
-                val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
-                if (text.isNotBlank()) {
-                    OrbStateBus.setTranscript(text)
-                    onFinalUtterance(text)
-                } else {
-                    resumeAfterSpeech()
-                }
-            }
+                    override fun onBeginningOfSpeech() {}
 
-            override fun onPartialResults(partialResults: Bundle?) {
-                val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
-                if (partial.isNotBlank() && partial != lastPartialText) {
-                    lastPartialText = partial
-                    val now = SystemClock.elapsedRealtime()
-                    if (now - lastTranscriptEmitMs >= 140L) {
-                        lastTranscriptEmitMs = now
-                        OrbStateBus.setTranscript(partial)
+                    override fun onRmsChanged(rmsdB: Float) {
+                        val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                        OrbStateBus.setAudioLevel(normalized)
                     }
-                    partialStabilityJob?.cancel()
-                    // 650ms partial stability commit for ultra-low latency
-                    partialStabilityJob = scope.launch {
-                        delay(650L)
-                        val committed = lastPartialText
-                        if (committed.isNotBlank()) {
-                            OrbStateBus.setTranscript(committed)
-                            stopGoogleRecognition()
-                            restoreBeepStreams()
-                            onFinalUtterance(committed)
+
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+
+                    override fun onEndOfSpeech() {
+                        OrbStateBus.setAudioLevel(0f)
+                    }
+
+                    override fun onError(error: Int) {
+                        if (sessionHandled || !isConversationActive) return
+                        sessionHandled = true
+                        partialStabilityJob?.cancel()
+                        restoreBeepStreams()
+                        OrbStateBus.setAudioLevel(0f)
+                        stopGoogleRecognition()
+
+                        val isSilentTimeout = error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
+                            error == SpeechRecognizer.ERROR_NO_MATCH
+                        val isTransientMicHandoff = error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                            error == SpeechRecognizer.ERROR_CLIENT ||
+                            error == SpeechRecognizer.ERROR_AUDIO ||
+                            error == 11 // ERROR_SERVER_DISCONNECTED on newer APIs
+
+                        when {
+                            isSilentTimeout -> {
+                                silentListenAttempts++
+                                if (silentListenAttempts < MAX_SILENT_LISTEN_RETRIES) {
+                                    startGoogleCommandRecognition(delayBeforeStartMs = 160L)
+                                } else {
+                                    endConversationToStandby()
+                                }
+                            }
+                            isTransientMicHandoff && transientErrorRetries < 3 -> {
+                                // Recover silently from Android mic-handoff error after wake word
+                                transientErrorRetries++
+                                startGoogleCommandRecognition(delayBeforeStartMs = 320L)
+                            }
+                            else -> {
+                                OrbStateBus.setRunState(JarvisRunState.ERROR, "Mic retry ($error)")
+                                commandStartJob = scope.launch {
+                                    delay(900L)
+                                    silentListenAttempts++
+                                    if (isConversationActive && silentListenAttempts < MAX_SILENT_LISTEN_RETRIES) {
+                                        transientErrorRetries = 0
+                                        startGoogleCommandRecognition(delayBeforeStartMs = 0L)
+                                    } else {
+                                        endConversationToStandby()
+                                    }
+                                }
+                            }
                         }
                     }
+
+                    override fun onResults(results: Bundle?) {
+                        if (sessionHandled) return
+                        sessionHandled = true
+                        partialStabilityJob?.cancel()
+                        restoreBeepStreams()
+                        OrbStateBus.setAudioLevel(0f)
+                        val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
+                        stopGoogleRecognition()
+                        if (text.isNotBlank()) {
+                            handleCapturedUtterance(text)
+                        } else if (isConversationActive) {
+                            silentListenAttempts++
+                            if (silentListenAttempts < MAX_SILENT_LISTEN_RETRIES) {
+                                startGoogleCommandRecognition(delayBeforeStartMs = 160L)
+                            } else {
+                                endConversationToStandby()
+                            }
+                        }
+                    }
+
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        if (sessionHandled || !isConversationActive) return
+                        val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
+                        if (partial.isNotBlank() && partial != lastPartialText) {
+                            lastPartialText = partial
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastTranscriptEmitMs >= 140L) {
+                                lastTranscriptEmitMs = now
+                                OrbStateBus.setTranscript(partial)
+                            }
+                            partialStabilityJob?.cancel()
+                            partialStabilityJob = scope.launch {
+                                delay(750L)
+                                if (sessionHandled || !isConversationActive) return@launch
+                                val committed = lastPartialText
+                                if (committed.isNotBlank()) {
+                                    sessionHandled = true
+                                    restoreBeepStreams()
+                                    OrbStateBus.setAudioLevel(0f)
+                                    stopGoogleRecognition()
+                                    handleCapturedUtterance(committed)
+                                }
+                            }
+                        }
+                    }
+
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, recognitionLanguage)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, recognitionLanguage)
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
+                }
+                recognizer.startListening(intent)
+            } catch (e: Exception) {
+                stopGoogleRecognition()
+                restoreBeepStreams()
+                if (transientErrorRetries < 2 && isConversationActive) {
+                    transientErrorRetries++
+                    startGoogleCommandRecognition(delayBeforeStartMs = 300L)
+                } else {
+                    endConversationToStandby()
                 }
             }
-
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-        })
-
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "hi-IN")
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1300L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
         }
-        recognizer.startListening(intent)
+    }
+
+    private fun handleCapturedUtterance(text: String) {
+        OrbStateBus.setTranscript(text)
+        silentListenAttempts = 0
+        transientErrorRetries = 0
+        if (isExitConversationCommand(text)) {
+            isConversationActive = false
+        }
+        onFinalUtterance(text)
+    }
+
+    private fun isExitConversationCommand(rawText: String): Boolean {
+        val clean = rawText.lowercase().trim().trimEnd('.', '!', '?')
+        return clean in setOf(
+            "stop", "bye", "ok bye", "okay bye", "goodbye", "exit", "sleep",
+            "band ho ja", "band karo", "chup ho ja", "bas karo", "ruko", "cancel"
+        )
     }
 
     private fun stopGoogleRecognition() {
         partialStabilityJob?.cancel()
+        val rec = speechRecognizer
+        speechRecognizer = null
         try {
-            speechRecognizer?.stopListening()
-            speechRecognizer?.destroy()
+            rec?.cancel()
+            rec?.destroy()
         } catch (_: Exception) {
         }
-        speechRecognizer = null
     }
 
     private fun muteBeepStreams() {
@@ -499,6 +659,8 @@ class VoiceInputManager(
     }
 
     companion object {
+        const val MAX_SILENT_LISTEN_RETRIES = 4
+
         private val SAIM_PHONETIC_VARIANTS = setOf(
             "saim", "saaim", "sam", "syam", "sayam", "sime", "psalm", "saam", "seim"
         )
