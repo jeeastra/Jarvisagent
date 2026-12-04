@@ -26,6 +26,7 @@ enum class EyePose {
     WIDE_RINGS,
     HALF_MOON_BOUNCE,
     HALF_LID_FOCUSED,
+    THINKING_CURIOUS,
     CURVED_HAPPY,
     HOODED_DROOP
 }
@@ -39,6 +40,7 @@ enum class TopActionVisual {
     WAKE_HALO,
     LISTENING_EQ,
     THINKING_CLOUD,
+    THINKING_QUESTION,
     SPEAKING_WAVES,
     TRAINING_REC,
     SUCCESS_CHECK,
@@ -254,7 +256,7 @@ object OrbStateBus {
     fun resolveVisualStyle(snapshot: OrbSnapshot): Pair<EyePose, TopActionVisual> {
         val topVisual = when {
             snapshot.runState == JarvisRunState.ERROR -> TopActionVisual.ERROR_ALERT
-            snapshot.runState == JarvisRunState.THINKING && snapshot.situation == SituationMood.THINKING -> TopActionVisual.THINKING_CLOUD
+            snapshot.runState == JarvisRunState.THINKING && snapshot.situation == SituationMood.THINKING -> TopActionVisual.THINKING_QUESTION
             snapshot.runState == JarvisRunState.LISTENING && snapshot.situation == SituationMood.LISTENING -> TopActionVisual.LISTENING_EQ
             snapshot.runState == JarvisRunState.TRAINING -> TopActionVisual.TRAINING_REC
             snapshot.runState == JarvisRunState.WAKE -> TopActionVisual.WAKE_HALO
@@ -263,7 +265,7 @@ object OrbStateBus {
                 SituationMood.IDLE_NIGHT, SituationMood.SLEEPY -> TopActionVisual.SLEEP_ZZZ
                 SituationMood.WAKE, SituationMood.SURPRISED -> TopActionVisual.WAKE_HALO
                 SituationMood.LISTENING -> TopActionVisual.LISTENING_EQ
-                SituationMood.THINKING, SituationMood.CURIOUS, SituationMood.NERD_STUDY -> TopActionVisual.THINKING_CLOUD
+                SituationMood.THINKING, SituationMood.CURIOUS, SituationMood.NERD_STUDY -> TopActionVisual.THINKING_QUESTION
                 SituationMood.SPEAKING -> TopActionVisual.SPEAKING_WAVES
                 SituationMood.TRAINING_WATCH, SituationMood.MONITOR_ALERT -> TopActionVisual.TRAINING_REC
                 SituationMood.TRAINING_SAVED, SituationMood.SUCCESS, SituationMood.GRATEFUL,
@@ -301,7 +303,7 @@ object OrbStateBus {
             snapshot.runState == JarvisRunState.ERROR -> EyePose.HOODED_DROOP
             snapshot.runState == JarvisRunState.LISTENING -> EyePose.WIDE_RINGS
             snapshot.runState == JarvisRunState.WAKE -> EyePose.WIDE_RINGS
-            snapshot.runState == JarvisRunState.THINKING -> EyePose.HALF_LID_FOCUSED
+            snapshot.runState == JarvisRunState.THINKING -> EyePose.THINKING_CURIOUS
             snapshot.runState == JarvisRunState.TRAINING -> EyePose.HALF_LID_FOCUSED
             snapshot.runState == JarvisRunState.SPEAKING -> EyePose.HALF_MOON_BOUNCE
             else -> when (snapshot.situation) {
@@ -318,12 +320,14 @@ object OrbStateBus {
                 SituationMood.WINK, SituationMood.COOL, SituationMood.FIRE_HYPE,
                 SituationMood.SHY_SWEET, SituationMood.GAME -> EyePose.HALF_MOON_BOUNCE
 
-                SituationMood.THINKING, SituationMood.FOCUSED, SituationMood.TRAINING_WATCH,
+                SituationMood.THINKING, SituationMood.CURIOUS, SituationMood.NERD_STUDY -> EyePose.THINKING_CURIOUS
+
+                SituationMood.FOCUSED, SituationMood.TRAINING_WATCH,
                 SituationMood.CODE, SituationMood.GITHUB_COMMIT, SituationMood.GITHUB_BUILD,
                 SituationMood.PHONE_AGENT, SituationMood.TAP, SituationMood.TYPE,
                 SituationMood.SCROLL, SituationMood.SETTINGS_GEAR, SituationMood.SEARCH,
                 SituationMood.CALENDAR, SituationMood.DETERMINED, SituationMood.STEALTH,
-                SituationMood.NERD_STUDY, SituationMood.SALUTE -> EyePose.HALF_LID_FOCUSED
+                SituationMood.SALUTE -> EyePose.HALF_LID_FOCUSED
 
                 SituationMood.IDLE_NIGHT, SituationMood.SLEEPY, SituationMood.EMPATHETIC,
                 SituationMood.SAD_COMFORT, SituationMood.ERROR, SituationMood.CAUTION,

@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item
-        android:width="66dp"
-        android:height="66dp"
-        android:drawable="@drawable/ic_jarvis_orb_fg_1796317603632"
-        android:gravity="center" />
-</layer-list>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M 54,32.5 C 71,32.5 83,38.5 83,54 C 83,69.5 71,75.5 54,75.5 C 37,75.5 25,69.5 25,54 C 25,38.5 37,32.5 54,32.5 Z M 38.2,56.5 C 40.3,56.1 42.2,57.6 42.6,59.9 C 43.0,62.2 41.7,64.2 39.6,64.6 C 37.5,65.0 35.6,63.5 35.2,61.2 C 34.8,58.9 36.1,56.9 38.2,56.5 Z M 69.8,56.5 C 71.9,56.9 73.2,58.9 72.8,61.2 C 72.4,63.5 70.5,65.0 68.4,64.6 C 66.3,64.2 65.0,62.2 65.4,59.9 C 65.8,57.6 67.7,56.1 69.8,56.5 Z" />
+</vector>

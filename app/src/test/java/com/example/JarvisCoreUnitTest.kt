@@ -176,8 +176,8 @@ class JarvisCoreUnitTest {
             situation = SituationMood.THINKING
         )
         val (thinkEyes, thinkTop) = OrbStateBus.resolveVisualStyle(thinkingSnap)
-        assertEquals(com.example.orb.EyePose.HALF_LID_FOCUSED, thinkEyes)
-        assertEquals(com.example.orb.TopActionVisual.THINKING_CLOUD, thinkTop)
+        assertEquals(com.example.orb.EyePose.THINKING_CURIOUS, thinkEyes)
+        assertEquals(com.example.orb.TopActionVisual.THINKING_QUESTION, thinkTop)
 
         val listeningSnap = com.example.orb.OrbSnapshot(
             runState = com.example.orb.JarvisRunState.LISTENING,

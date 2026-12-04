@@ -37,10 +37,8 @@ class SaimEyesRenderer {
     private var squareWhiteShader: RadialGradient? = null
     private var squareWhiteRadius = 10f
     private var squareRedShader: RadialGradient? = null
-    private var blueRingShader: RadialGradient? = null
-    private var blueRingRadius = 10f
-    private var blueDotShader: RadialGradient? = null
-    private var blueDotRadius = 10f
+    private var mascotGlowShader: RadialGradient? = null
+    private var mascotGlowRadius = 10f
     private var eyeWhiteGlowShader: RadialGradient? = null
     private var eyeWhiteGlowRadius = 10f
     private var topWhiteGlowShader: RadialGradient? = null
@@ -65,6 +63,9 @@ class SaimEyesRenderer {
     private var smoothAudio = 0f
     private var smoothHeadTilt = 0f
     private var topPresenceSmooth = 0f
+    private var smoothLeftEyeScale = 1f
+    private var smoothRightEyeScale = 1f
+    private var smoothRightEyeShiftY = 0f
 
     private var currentEyePose: EyePose? = null
     private var prevEyePose: EyePose? = null
@@ -92,27 +93,15 @@ class SaimEyesRenderer {
             Shader.TileMode.CLAMP
         )
 
-        blueRingRadius = (side * 0.46f).coerceAtLeast(16f)
-        blueRingShader = RadialGradient(
-            0f, 0f, blueRingRadius,
+        mascotGlowRadius = (side * 0.36f).coerceAtLeast(16f)
+        mascotGlowShader = RadialGradient(
+            0f, 0f, mascotGlowRadius,
             intArrayOf(
-                Color.argb(115, 86, 134, 255),
-                Color.argb(58, 66, 114, 255),
+                Color.argb(48, 255, 255, 255),
+                Color.argb(16, 255, 255, 255),
                 Color.TRANSPARENT
             ),
-            floatArrayOf(0.32f, 0.68f, 1f),
-            Shader.TileMode.CLAMP
-        )
-
-        blueDotRadius = (side * 0.13f).coerceAtLeast(10f)
-        blueDotShader = RadialGradient(
-            0f, 0f, blueDotRadius,
-            intArrayOf(
-                Color.argb(180, 210, 228, 255),
-                Color.argb(85, 82, 128, 255),
-                Color.TRANSPARENT
-            ),
-            floatArrayOf(0.18f, 0.55f, 1f),
+            floatArrayOf(0.25f, 0.65f, 1f),
             Shader.TileMode.CLAMP
         )
 
@@ -224,7 +213,7 @@ class SaimEyesRenderer {
         canvas.drawRoundRect(squareRect, cornerR, cornerR, strokePaint)
 
         val introElapsed = (timeSec - wakeStartTimeSec).coerceAtLeast(0f)
-        val introDuration = 2.40f
+        val introDuration = 2.20f
 
         val saveCount = canvas.save()
         shapePath.reset()
@@ -233,9 +222,9 @@ class SaimEyesRenderer {
 
         if (introElapsed < introDuration) {
             val p = (introElapsed / introDuration).coerceIn(0f, 1f)
-            drawVideo1WakeIntro(canvas, cx, cy, side, p)
-            if (p > 0.88f) {
-                val reveal = easeOutCubic(((p - 0.88f) / 0.12f).coerceIn(0f, 1f))
+            drawMascotBounceIntro(canvas, cx, cy, side, p)
+            if (p > 0.82f) {
+                val reveal = easeOutCubic(((p - 0.82f) / 0.18f).coerceIn(0f, 1f))
                 drawEyesAndTopAction(canvas, cx, cy, side, timeSec, dt, snapshot, smoothAudio, pulseSpeed, reveal)
             }
         } else {
@@ -246,189 +235,131 @@ class SaimEyesRenderer {
     }
 
     /**
-     * Complete Video-1 opening sequence (2.40s) with smooth handoff to eyes:
-     * 0.00 - 0.08: Tiny glowing pinpoint spark in pure dark center
-     * 0.08 - 0.27: Bottom glowing blue-white U-arc expands upward to close a full glowing circle
-     * 0.27 - 0.43: Luminous droplet stretches UPWARD from 6 o'clock rim into the centered white orb dot
-     * 0.43 - 0.57: Full crisp glowing ring + centered white orb + subtle blue floor reflection
-     * 0.57 - 0.76: 3D tilted rotating crescent/oval orbital sweep around center dot
-     * 0.76 - 0.90: Twin symmetric closing aperture wing arcs shrink & fade cleanly into pinpoint
-     * 0.90 - 1.00: Subtle pinpoint split softly dissolves into the twin rounded-square Eyes
+     * Cute white mascot logo bounces joyfully backward into deep perspective until it vanishes,
+     * then smoothly gives way to the rounded-square SAIM eyes.
      */
-    private fun drawVideo1WakeIntro(
+    private fun drawMascotBounceIntro(
         canvas: Canvas,
         cx: Float,
         cy: Float,
         side: Float,
         p: Float
     ) {
-        val baseRingR = side * 0.27f
+        var posX = cx
+        var posY = cy + side * 0.03f
+        var scale = 1f
+        var stretchX = 1f
+        var stretchY = 1f
+        var tiltDeg = 0f
+        var alphaFactor = 1f
 
         when {
-            p < 0.08f -> {
-                val k = easeOutCubic((p / 0.08f).coerceIn(0f, 1f))
-                val r = side * 0.015f * k
-                drawCachedGlow(canvas, blueDotShader, blueDotRadius, cx, cy, scale = 0.65f * k, alphaFactor = 0.75f * k)
-                fillPaint.color = Color.argb((255 * k).toInt(), 238, 244, 255)
-                canvas.drawCircle(cx, cy, r.coerceAtLeast(1.5f), fillPaint)
+            p < 0.14f -> {
+                val k = easeOutBack((p / 0.14f).coerceIn(0f, 1f))
+                scale = 0.72f + 0.28f * k
+                alphaFactor = (p / 0.10f).coerceIn(0f, 1f)
             }
 
-            p < 0.27f -> {
-                val ap = easeOutCubic(((p - 0.08f) / 0.19f).coerceIn(0f, 1f))
-                val sweep = 95f + ap * 265f
-                val startAngle = 90f - sweep * 0.5f
-
-                drawFloorReflection(canvas, cx, cy + baseRingR * 1.18f, 0.85f, 0.42f * ap)
-                drawCachedGlow(canvas, blueRingShader, blueRingRadius, cx, cy, scale = 1f, alphaFactor = ap)
-
-                tempRect.set(cx - baseRingR, cy - baseRingR, cx + baseRingR, cy + baseRingR)
-                strokePaint.strokeWidth = (side * 0.046f).coerceAtLeast(2.2f)
-                strokePaint.color = Color.argb((122 * ap).toInt(), 82, 128, 255)
-                canvas.drawArc(tempRect, startAngle, sweep, false, strokePaint)
-
-                strokePaint.strokeWidth = (side * 0.016f).coerceAtLeast(1.5f)
-                strokePaint.color = Color.argb((245 * ap).toInt(), 240, 246, 255)
-                canvas.drawArc(tempRect, startAngle, sweep, false, strokePaint)
-            }
-
-            p < 0.43f -> {
-                val dp = easeInOutCubic(((p - 0.27f) / 0.16f).coerceIn(0f, 1f))
-                drawFloorReflection(canvas, cx, cy + baseRingR * 1.18f, 0.88f, 0.45f)
-                drawCachedGlow(canvas, blueRingShader, blueRingRadius, cx, cy, scale = 1.05f, alphaFactor = 1f)
-
-                strokePaint.strokeWidth = (side * 0.046f).coerceAtLeast(2.2f)
-                strokePaint.color = Color.argb(126, 86, 132, 255)
-                canvas.drawCircle(cx, cy, baseRingR, strokePaint)
-
-                strokePaint.strokeWidth = (side * 0.016f).coerceAtLeast(1.5f)
-                strokePaint.color = Color.argb(245, 242, 247, 255)
-                canvas.drawCircle(cx, cy, baseRingR, strokePaint)
-
-                val dropY = cy + baseRingR * 0.92f * (1f - dp)
-                val dropRadius = side * (0.032f + 0.014f * sin(dp * PI.toFloat()))
-                val neckStrength = (1f - dp) * 0.95f
-
-                drawCachedGlow(canvas, blueDotShader, blueDotRadius, cx, dropY, scale = 0.85f, alphaFactor = 0.9f)
-
-                if (neckStrength > 0.12f) {
-                    val neckBot = cy + baseRingR * 0.98f
-                    val nw = dropRadius * (0.70f * neckStrength)
-                    shapePath.reset()
-                    shapePath.moveTo(cx - nw * 1.25f, neckBot)
-                    shapePath.quadTo(cx - nw * 0.45f, (dropY + neckBot) * 0.5f, cx - dropRadius * 0.72f, dropY)
-                    shapePath.lineTo(cx + dropRadius * 0.72f, dropY)
-                    shapePath.quadTo(cx + nw * 0.45f, (dropY + neckBot) * 0.5f, cx + nw * 1.25f, neckBot)
-                    shapePath.close()
-                    fillPaint.color = Color.argb((210 * neckStrength).toInt(), 215, 228, 255)
-                    canvas.drawPath(shapePath, fillPaint)
-                }
-
-                fillPaint.color = Color.WHITE
-                canvas.drawCircle(cx, dropY, dropRadius, fillPaint)
-            }
-
-            p < 0.57f -> {
-                val hp = ((p - 0.43f) / 0.14f).coerceIn(0f, 1f)
-                val pulse = 1f + 0.03f * sin(hp * PI.toFloat())
-                val r = baseRingR * pulse
-
-                drawFloorReflection(canvas, cx, cy + r * 1.18f, 0.88f, 0.45f)
-                drawCachedGlow(canvas, blueRingShader, blueRingRadius, cx, cy, scale = 1.05f * pulse, alphaFactor = 1f)
-
-                strokePaint.strokeWidth = (side * 0.046f).coerceAtLeast(2.2f)
-                strokePaint.color = Color.argb(128, 86, 132, 255)
-                canvas.drawCircle(cx, cy, r, strokePaint)
-
-                strokePaint.strokeWidth = (side * 0.016f).coerceAtLeast(1.5f)
-                strokePaint.color = Color.argb(248, 242, 247, 255)
-                canvas.drawCircle(cx, cy, r, strokePaint)
-
-                val dotR = side * 0.044f
-                drawCachedGlow(canvas, blueDotShader, blueDotRadius, cx, cy, scale = 0.95f, alphaFactor = 1f)
-                fillPaint.color = Color.WHITE
-                canvas.drawCircle(cx, cy, dotR, fillPaint)
-            }
-
-            p < 0.76f -> {
-                val rp = easeInOutCubic(((p - 0.57f) / 0.19f).coerceIn(0f, 1f))
-                val rotDeg = -48f + rp * 82f
-                val rx = baseRingR * (0.95f - rp * 0.20f)
-                val ry = baseRingR * (0.85f - 0.34f * sin(rp * PI.toFloat()) - rp * 0.16f)
-
-                drawFloorReflection(canvas, cx, cy + baseRingR * 1.15f, 0.75f, 0.32f * (1f - rp * 0.5f))
-
-                canvas.save()
-                canvas.rotate(rotDeg, cx, cy)
-                drawCachedGlow(canvas, blueRingShader, blueRingRadius, cx, cy, scale = 0.85f, alphaFactor = 0.85f)
-
-                tempRect.set(cx - rx, cy - ry, cx + rx, cy + ry)
-                val startAng = -35f + rp * 55f
-                val sweepAng = 225f - rp * 35f
-
-                strokePaint.strokeWidth = (side * 0.042f).coerceAtLeast(2f)
-                strokePaint.color = Color.argb(115, 86, 132, 255)
-                canvas.drawArc(tempRect, startAng, sweepAng, false, strokePaint)
-
-                strokePaint.strokeWidth = (side * 0.016f).coerceAtLeast(1.4f)
-                strokePaint.color = Color.argb(240, 236, 244, 255)
-                canvas.drawArc(tempRect, startAng, sweepAng, false, strokePaint)
-                canvas.restore()
-
-                val dotR = side * (0.040f * (1f - rp * 0.35f))
-                drawCachedGlow(canvas, blueDotShader, blueDotRadius, cx, cy, scale = 0.82f, alphaFactor = 0.9f)
-                fillPaint.color = Color.WHITE
-                canvas.drawCircle(cx, cy, dotR, fillPaint)
-            }
-
-            p < 0.90f -> {
-                val cp = easeInCubic(((p - 0.76f) / 0.14f).coerceIn(0f, 1f))
-                val r = baseRingR * (0.74f * (1f - cp * 0.88f))
-                val wingAlpha = (240f * (1f - cp * 0.85f)).toInt().coerceIn(0, 255)
-                val rotDeg = 20f + cp * 105f
-
-                canvas.save()
-                canvas.rotate(rotDeg, cx, cy)
-                tempRect.set(cx - r, cy - r, cx + r, cy + r)
-
-                strokePaint.strokeWidth = (side * 0.036f * (1f - cp * 0.5f)).coerceAtLeast(1.6f)
-                strokePaint.color = Color.argb((wingAlpha * 0.45f).toInt(), 92, 136, 255)
-                canvas.drawArc(tempRect, -45f, 95f, false, strokePaint)
-                canvas.drawArc(tempRect, 135f, 95f, false, strokePaint)
-
-                strokePaint.strokeWidth = (side * 0.013f * (1f - cp * 0.4f)).coerceAtLeast(1.2f)
-                strokePaint.color = Color.argb(wingAlpha, 238, 244, 255)
-                canvas.drawArc(tempRect, -45f, 95f, false, strokePaint)
-                canvas.drawArc(tempRect, 135f, 95f, false, strokePaint)
-                canvas.restore()
-
-                val dotFade = (1f - cp * 0.35f).coerceIn(0.4f, 1f)
-                val dotR = side * (0.025f * (1f - cp * 0.50f)).coerceAtLeast(side * 0.012f)
-                drawCachedGlow(canvas, blueDotShader, blueDotRadius, cx, cy, scale = 0.65f * dotFade, alphaFactor = dotFade)
-                fillPaint.color = Color.argb((240 * dotFade).toInt(), 255, 255, 255)
-                canvas.drawCircle(cx, cy, dotR, fillPaint)
+            p < 0.26f -> {
+                // Anticipation squash before bounding into the background
+                val sp = ((p - 0.14f) / 0.12f).coerceIn(0f, 1f)
+                val squash = sin(sp * PI.toFloat())
+                stretchX = 1f + 0.14f * squash
+                stretchY = 1f - 0.16f * squash
+                posY = cy + side * (0.03f + 0.045f * squash)
             }
 
             else -> {
-                // Smooth pinpoint split gently dissolving into the twin rounded-square eyes
-                val splitP = easeOutCubic(((p - 0.90f) / 0.10f).coerceIn(0f, 1f))
-                val fadeOut = (1f - splitP).coerceIn(0f, 1f)
-                val spreadX = side * 0.095f * splitP
-                val targetY = cy + side * 0.02f
-                val dotR = side * (0.013f * (1f - splitP * 0.45f))
-                drawCachedGlow(canvas, blueDotShader, blueDotRadius, cx - spreadX, targetY, scale = 0.35f * fadeOut, alphaFactor = fadeOut * 0.65f)
-                drawCachedGlow(canvas, blueDotShader, blueDotRadius, cx + spreadX, targetY, scale = 0.35f * fadeOut, alphaFactor = fadeOut * 0.65f)
-                fillPaint.color = Color.argb((190 * fadeOut).toInt(), 235, 244, 255)
-                canvas.drawCircle(cx - spreadX, targetY, dotR, fillPaint)
-                canvas.drawCircle(cx + spreadX, targetY, dotR, fillPaint)
+                val bp = ((p - 0.26f) / 0.66f).coerceIn(0f, 1f)
+                val depthEase = easeInOutCubic(bp)
+                // Shrink smoothly into distance across 3 receding hops
+                scale = (1f - bp * 0.90f).coerceIn(0.04f, 1f)
+                scale *= (1f - 0.25f * depthEase)
+
+                val hops = bp * 3.0f
+                val hopIdx = hops.toInt().coerceIn(0, 2)
+                val localH = (hops - hopIdx).coerceIn(0f, 1f)
+                val bounceArc = sin(localH * PI.toFloat()).coerceIn(0f, 1f)
+                val amp = when (hopIdx) {
+                    0 -> side * 0.22f
+                    1 -> side * 0.12f
+                    else -> side * 0.055f
+                }
+
+                // Graceful curved path backward like the attached GIF
+                posX = cx + sin(bp * PI.toFloat()) * side * 0.14f
+                val baselineY = cy + side * (0.03f - 0.12f * bp)
+                posY = baselineY - bounceArc * amp
+
+                // Stretch when airborne, squash gently on each bounce touch
+                val squashPulse = (1f - bounceArc) * (1f - bounceArc) * (1f - bounceArc)
+                stretchY = (1f + 0.14f * bounceArc - 0.12f * squashPulse).coerceIn(0.84f, 1.16f)
+                stretchX = (1f / kotlin.math.sqrt(stretchY)).coerceIn(0.88f, 1.12f)
+                tiltDeg = sin(bp * PI.toFloat() * 3.0f) * (9f * (1f - bp * 0.4f))
+
+                alphaFactor = if (p < 0.72f) {
+                    1f
+                } else {
+                    (1f - ((p - 0.72f) / 0.20f).coerceIn(0f, 1f))
+                }
             }
         }
-    }
 
-    private fun drawFloorReflection(canvas: Canvas, cx: Float, fy: Float, scaleX: Float, alphaFactor: Float) {
-        if (alphaFactor <= 0.02f) return
+        if (alphaFactor <= 0.015f || scale <= 0.02f) return
+
+        val headW = side * 0.56f * scale * stretchX
+        val headH = side * 0.415f * scale * stretchY
+        val hw = headW * 0.5f
+        val hh = headH * 0.5f
+
+        drawCachedGlow(
+            canvas = canvas,
+            shader = mascotGlowShader,
+            baseRadius = mascotGlowRadius,
+            gx = posX,
+            gy = posY,
+            scale = (scale * 1.08f).coerceAtLeast(0.08f),
+            alphaFactor = alphaFactor
+        )
+
         canvas.save()
-        canvas.scale(scaleX, 0.28f, cx, fy)
-        drawCachedGlow(canvas, blueRingShader, blueRingRadius, cx, fy, scale = 0.72f, alphaFactor = alphaFactor)
+        canvas.translate(posX, posY)
+        if (abs(tiltDeg) > 0.1f) canvas.rotate(tiltDeg)
+
+        // Exact rounded-pill mascot silhouette matching the attached GIF character
+        shapePath.reset()
+        shapePath.moveTo(0f, -hh)
+        shapePath.cubicTo(hw * 0.59f, -hh, hw, -hh * 0.72f, hw, 0f)
+        shapePath.cubicTo(hw, hh * 0.72f, hw * 0.59f, hh, 0f, hh)
+        shapePath.cubicTo(-hw * 0.59f, hh, -hw, hh * 0.72f, -hw, 0f)
+        shapePath.cubicTo(-hw, -hh * 0.72f, -hw * 0.59f, -hh, 0f, -hh)
+        shapePath.close()
+
+        val bodyAlpha = (255 * alphaFactor).toInt().coerceIn(0, 255)
+        fillPaint.color = Color.argb(bodyAlpha, 255, 255, 255)
+        canvas.drawPath(shapePath, fillPaint)
+
+        // Twin expressive dark oval eyes positioned low-center inside the white head
+        val eyeOffsetX = hw * 0.517f
+        val eyeOffsetY = hh * 0.302f
+        val eyeRx = hw * 0.121f
+        val eyeRy = hh * 0.191f
+        fillPaint.color = Color.argb(bodyAlpha, 5, 6, 10)
+
+        canvas.save()
+        canvas.translate(-eyeOffsetX, eyeOffsetY)
+        canvas.rotate(-13f)
+        tempRect.set(-eyeRx, -eyeRy, eyeRx, eyeRy)
+        canvas.drawOval(tempRect, fillPaint)
+        canvas.restore()
+
+        canvas.save()
+        canvas.translate(eyeOffsetX, eyeOffsetY)
+        canvas.rotate(13f)
+        tempRect.set(-eyeRx, -eyeRy, eyeRx, eyeRy)
+        canvas.drawOval(tempRect, fillPaint)
+        canvas.restore()
+
         canvas.restore()
     }
 
@@ -506,14 +437,23 @@ class SaimEyesRenderer {
         val targetHeadTilt = when (targetEyePose) {
             EyePose.WIDE_RINGS -> sin(t * 1.4f) * 3.5f
             EyePose.HALF_MOON_BOUNCE -> sin(t * 2.8f) * 4.5f
+            EyePose.THINKING_CURIOUS -> -6.5f + sin(t * 1.4f) * 2.2f
             EyePose.CURVED_HAPPY -> sin(t * 3.2f) * 3.5f
             EyePose.HOODED_DROOP -> if (snapshot.runState == JarvisRunState.ERROR) sin(t * 18f) * 2.5f else -2.5f + sin(t * 0.9f) * 1.5f
             else -> sin(t * 1.1f) * 2.4f
         }
         smoothHeadTilt += (targetHeadTilt - smoothHeadTilt) * (dt * 10f).coerceIn(0.08f, 1f)
 
-        // Draw Top White-Shadow Action Animation with smooth crossfade + pop-scale transition
-        val topCx = cx
+        val targetLeftScale = if (targetEyePose == EyePose.THINKING_CURIOUS) 1.12f else 1f
+        val targetRightScale = if (targetEyePose == EyePose.THINKING_CURIOUS) 0.50f else 1f
+        val targetRightShiftY = if (targetEyePose == EyePose.THINKING_CURIOUS) -side * 0.012f else 0f
+        val scaleLerp = (dt * 12f).coerceIn(0.08f, 1f)
+        smoothLeftEyeScale += (targetLeftScale - smoothLeftEyeScale) * scaleLerp
+        smoothRightEyeScale += (targetRightScale - smoothRightEyeScale) * scaleLerp
+        smoothRightEyeShiftY += (targetRightShiftY - smoothRightEyeShiftY) * scaleLerp
+
+        // Draw Top White-Shadow Action Animation (question mark aligns directly above the smaller right eye)
+        val eyeSpacing = side * 0.095f
         val topBaseCy = cy - side * 0.175f + sin(t * 2.4f) * side * 0.008f
         val topBaseScale = side * 0.145f * (0.72f + 0.28f * revealScale)
         val pTop = topTransProgress
@@ -526,23 +466,24 @@ class SaimEyesRenderer {
             val outAlpha = (1f - easeTop * 1.45f).coerceIn(0f, 1f) * revealScale
             if (outAlpha > 0.02f) {
                 val outScale = topBaseScale * (1f - easeTop * 0.28f)
+                val outX = if (outgoingTop == TopActionVisual.THINKING_QUESTION) cx + eyeSpacing * 1.05f else cx
                 val outY = topBaseCy - side * 0.028f * easeTop
-                drawTopWhiteShadowAction(canvas, outgoingTop, topCx, outY, outScale, t, audioLevel, outAlpha)
+                drawTopWhiteShadowAction(canvas, outgoingTop, outX, outY, outScale, t, audioLevel, outAlpha)
             }
         }
         if (incomingTop != TopActionVisual.NONE) {
             val inAlpha = (if (pTop < 1f) ((easeTop - 0.12f) / 0.88f).coerceIn(0f, 1f) else 1f) * revealScale
             if (inAlpha > 0.02f) {
                 val inScale = topBaseScale * popSpring
+                val inX = if (incomingTop == TopActionVisual.THINKING_QUESTION) cx + eyeSpacing * 1.05f else cx
                 val inY = topBaseCy + side * 0.022f * (1f - easeTop)
-                drawTopWhiteShadowAction(canvas, incomingTop, topCx, inY, inScale, t, audioLevel, inAlpha)
+                drawTopWhiteShadowAction(canvas, incomingTop, inX, inY, inScale, t, audioLevel, inAlpha)
             }
         }
 
         // Draw Twin Half-Sized Rounded-Square Animated Eyes
         val eyePop = if (eyeTransProgress < 1f) (0.94f + 0.06f * easeOutBack(eyeTransProgress)) else 1f
-        val eyeR = side * 0.060f * (0.45f + 0.55f * revealScale) * eyePop
-        val eyeSpacing = side * 0.095f
+        val baseEyeR = side * 0.060f * (0.45f + 0.55f * revealScale) * eyePop
         val finalCy = eyesBaseCy + floatBobY - audioBounce
 
         val activePose = if (eyeTransProgress < 0.45f && prevEyePose != null) prevEyePose!! else (currentEyePose ?: targetEyePose)
@@ -558,7 +499,7 @@ class SaimEyesRenderer {
             canvas = canvas,
             ecx = cx - eyeSpacing,
             ecy = finalCy,
-            r = eyeR,
+            r = baseEyeR * smoothLeftEyeScale,
             pose = activePose,
             blink = effectiveBlink,
             gazeX = gazeX,
@@ -572,8 +513,8 @@ class SaimEyesRenderer {
         drawSingleEye(
             canvas = canvas,
             ecx = cx + eyeSpacing,
-            ecy = finalCy,
-            r = eyeR,
+            ecy = finalCy + smoothRightEyeShiftY,
+            r = baseEyeR * smoothRightEyeScale,
             pose = activePose,
             blink = effectiveBlink,
             gazeX = gazeX,
@@ -590,9 +531,11 @@ class SaimEyesRenderer {
 
     private fun updateGazeTarget(timeSec: Float, dt: Float, pose: EyePose, topVisual: TopActionVisual) {
         when {
-            topVisual == TopActionVisual.THINKING_CLOUD -> {
-                targetGazeX = 0.28f + 0.12f * sin(timeSec * 1.6f)
-                targetGazeY = -0.32f
+            topVisual == TopActionVisual.THINKING_CLOUD ||
+                topVisual == TopActionVisual.THINKING_QUESTION ||
+                pose == EyePose.THINKING_CURIOUS -> {
+                targetGazeX = 0.34f + 0.12f * sin(timeSec * 1.5f)
+                targetGazeY = -0.34f
             }
             topVisual == TopActionVisual.TRAINING_REC || topVisual == TopActionVisual.SEARCH_LENS || topVisual == TopActionVisual.NEWS_BROADCAST -> {
                 targetGazeX = 0.42f * sin(timeSec * 2.5f)
@@ -726,6 +669,38 @@ class SaimEyesRenderer {
                 }
             }
 
+            EyePose.THINKING_CURIOUS -> {
+                if (isLeft) {
+                    // Attentive larger left eye glancing curiously toward the puzzle
+                    tempRect.set(ecx - rx, ecy - ry, ecx + rx, ecy + ry)
+                    fillPaint.color = Color.argb(alpha, 255, 255, 255)
+                    canvas.drawRoundRect(tempRect, eyeCornerR, eyeCornerR, fillPaint)
+
+                    val pupilR = min(rx, ry) * 0.42f
+                    val maxOffX = (rx - pupilR - rx * 0.14f).coerceAtLeast(0f)
+                    val maxOffY = (ry - pupilR - ry * 0.14f).coerceAtLeast(0f)
+                    val px = ecx + (gazeX * 0.90f).coerceIn(-1f, 1f) * maxOffX
+                    val py = ecy + (gazeY * 0.90f).coerceIn(-1f, 1f) * maxOffY
+                    fillPaint.color = Color.BLACK
+                    tempRect.set(px - pupilR, py - pupilR, px + pupilR, py + pupilR)
+                    canvas.drawRoundRect(tempRect, pupilR * 0.38f, pupilR * 0.38f, fillPaint)
+                } else {
+                    // Noticeably smaller squinted right eye directly beneath the '?'
+                    val squintRy = (ry * 0.84f).coerceAtLeast(1.6f)
+                    val squintCorner = (min(rx, squintRy) * 0.40f).coerceAtLeast(1.4f)
+                    tempRect.set(ecx - rx, ecy - squintRy, ecx + rx, ecy + squintRy)
+                    fillPaint.color = Color.argb(alpha, 255, 255, 255)
+                    canvas.drawRoundRect(tempRect, squintCorner, squintCorner, fillPaint)
+
+                    val pupilR = min(rx, squintRy) * 0.44f
+                    val px = ecx + gazeX * rx * 0.28f
+                    val py = ecy - squintRy * 0.18f
+                    fillPaint.color = Color.BLACK
+                    tempRect.set(px - pupilR, py - pupilR, px + pupilR, py + pupilR)
+                    canvas.drawRoundRect(tempRect, pupilR * 0.40f, pupilR * 0.40f, fillPaint)
+                }
+            }
+
             EyePose.CRESCENT_GAZE -> {
                 tempRect.set(ecx - rx, ecy - ry, ecx + rx, ecy + ry)
                 fillPaint.color = Color.argb(alpha, 255, 255, 255)
@@ -829,6 +804,36 @@ class SaimEyesRenderer {
                 canvas.drawCircle(cx - s * 0.22f, cloudCy + s * 0.50f, s * 0.095f, fillPaint)
                 fillPaint.color = Color.argb((200 * alphaMul * dot2Pulse).toInt(), 255, 255, 255)
                 canvas.drawCircle(cx - s * 0.34f, cloudCy + s * 0.68f, s * 0.060f, fillPaint)
+            }
+
+            TopActionVisual.THINKING_QUESTION -> {
+                val bob = sin(t * 2.8f) * s * 0.065f
+                val wobble = sin(t * 2.1f) * 8f
+                val breath = 0.94f + 0.08f * sin(t * 3.4f)
+                val qy = cy + bob
+                val qs = s * breath
+
+                canvas.save()
+                canvas.rotate(wobble, cx, qy)
+                drawWhiteShadowStroke(1.06f) { p ->
+                    shapePath.reset()
+                    shapePath.moveTo(cx - qs * 0.22f, qy - qs * 0.22f)
+                    shapePath.cubicTo(
+                        cx - qs * 0.22f, qy - qs * 0.50f,
+                        cx + qs * 0.26f, qy - qs * 0.50f,
+                        cx + qs * 0.24f, qy - qs * 0.18f
+                    )
+                    shapePath.cubicTo(
+                        cx + qs * 0.22f, qy - qs * 0.01f,
+                        cx, qy + qs * 0.02f,
+                        cx, qy + qs * 0.16f
+                    )
+                    canvas.drawPath(shapePath, p)
+                }
+                drawWhiteShadowFill(1.22f) { p, sc ->
+                    canvas.drawCircle(cx, qy + qs * 0.37f, qs * 0.095f * sc, p)
+                }
+                canvas.restore()
             }
 
             TopActionVisual.LISTENING_EQ -> {

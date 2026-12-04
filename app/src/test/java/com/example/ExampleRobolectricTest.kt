@@ -52,7 +52,7 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `saimEyesRenderer renders complete video1 wake intro and smooth expression transitions`() {
+  fun `saimEyesRenderer renders bouncing mascot intro and asymmetric thinking question transitions`() {
     val renderer = com.example.orb.SaimEyesRenderer()
     val bmp = android.graphics.Bitmap.createBitmap(320, 320, android.graphics.Bitmap.Config.ARGB_8888)
     val canvas = android.graphics.Canvas(bmp)
