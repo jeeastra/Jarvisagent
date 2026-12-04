@@ -301,7 +301,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun startWatchAndLearnTraining(taskHint: String) {
         if (JarvisAccess.instance == null) {
-            val msg = "Watch and Learn ke liye pehle Settings may Accessibility ON karo, tabhi main screen dekh ke seekh paunga."
+            val msg = "Watch and Learn के लिए पहले Settings में Accessibility ऑन करो, तभी मैं screen देख के सीख पाऊँगा।"
             OrbStateBus.setSituation(SituationMood.CAUTION, detail = "Enable Accessibility")
             viewModelScope.launch {
                 dao.insertChatMessage(ChatMessageEntity(role = "warning", text = msg))
@@ -316,7 +316,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         TaskTrainingManager.startTraining(taskHint)
-        val msg = "Train mode ON! Main screen dekh raha hu — ab jis app may jo task sikhana hai wo phone par karke dikhao. Khatam hone par 'Train mode off' ya 'Seekh liya' bolo."
+        val msg = "Train mode ऑन! मैं screen देख रहा हूँ, अब जिस app में जो task सिखाना है वो phone पर करके दिखाओ। ख़त्म होने पर Train mode off या सीख लिया बोलो।"
         viewModelScope.launch {
             dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
         }
@@ -327,9 +327,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val saved = TaskTrainingManager.stopAndSave(dao, name, triggerPhrases)
             val msg = if (saved != null) {
-                "Badiya! Maine '${saved.name}' (${TaskTrainingManager.parseSteps(saved.stepsJson).size} steps) seekh liya aur normal mode may wapas aa gaya. Ab bas '${saved.triggerPhrases.substringBefore(",")}' bolna!"
+                "बढ़िया! मैंने '${saved.name}' (${TaskTrainingManager.parseSteps(saved.stepsJson).size} steps) सीख लिया और normal mode में वापस आ गया। अब बस '${saved.triggerPhrases.substringBefore(",")}' बोलना!"
             } else {
-                "Koi action record nahi hua, normal mode may wapas aa gaya hu."
+                "कोई action record नहीं हुआ, normal mode में वापस आ गया हूँ।"
             }
             dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
             voiceOut.enqueueSentence(msg)
@@ -364,7 +364,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             }
             voiceIn.setRecognitionLanguage(presetKey)
             val preset = com.example.ai.SpeakingStylePreset.fromKey(presetKey)
-            val msg = "Badhiya! Ab meri bolne ki style '${preset.label}' set ho gayi hai."
+            val msg = "बढ़िया! अब मेरी बोलने की style '${preset.label}' set हो गयी है।"
             OrbStateBus.setSituation(SituationMood.HAPPY, detail = preset.label)
             dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
             voiceOut.enqueueSentence(msg)
@@ -389,22 +389,22 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 dao.insertMemoryFact(MemoryFactEntity(key = "local_speaking_style", value = customRule))
             }
             val reply = when {
-                isReset -> "Theek hai yaar, wapas apni natural Hinglish may aa gaya hu!"
+                isReset -> "ठीक है यार, वापस अपनी natural Hinglish में आ गया हूँ!"
                 updatedCfg.speakingLanguageStyle == com.example.ai.SpeakingStylePreset.ENGLISH_NATURAL.key ->
                     "Alright! I have switched to crisp natural English now."
                 updatedCfg.speakingLanguageStyle == com.example.ai.SpeakingStylePreset.SHUDDH_HINDI.key ->
-                    "Badhiya! Ab main saaf Hindi may baat karunga."
+                    "बढ़िया! अब मैं साफ़ Hindi में बात करूँगा।"
                 updatedCfg.speakingLanguageStyle == com.example.ai.SpeakingStylePreset.BHOJPURI.key ->
-                    "Badhiya ba bhai! Ab ham Bhojpuri mix style may batiyaib, ka haal ba?"
+                    "बढ़िया बा भाई! अब हम Bhojpuri mix style में बतियाइब, का हाल बा?"
                 updatedCfg.speakingLanguageStyle == com.example.ai.SpeakingStylePreset.HARYANVI.key ->
-                    "Ghani badhiya bhai! Ib tere te desi Haryanvi andaz may baat karunga."
+                    "घणी बढ़िया भाई! इब तेरे ते देसी Haryanvi अंदाज़ में बात करूँगा।"
                 updatedCfg.speakingLanguageStyle == com.example.ai.SpeakingStylePreset.PUNJABI_MIX.key ->
-                    "Vadhiya veere! Hun tuhade naal Punjabi touch vich gall karange."
+                    "वधिया वीरे! हुण तुहाड़े नाल Punjabi touch विच गल्ल करांगे।"
                 updatedCfg.speakingLanguageStyle == com.example.ai.SpeakingStylePreset.BAMBAIYA.key ->
-                    "Ekdam jhakaas bhidu! Ab apun Bambaiya style may bolega."
+                    "एकदम झकास भिड़ू! अब अपुन Bambaiya style में बोलेगा।"
                 updatedCfg.speakingLanguageStyle == com.example.ai.SpeakingStylePreset.MARATHI_MIX.key ->
-                    "Ekdam bhari bhava! Aata aapn Marathi touch madhe boluya."
-                else -> "Seekh liya yaar! Ab main tumhari sikhayi huyi bhasha aur style may baat karunga."
+                    "एकदम भारी भावा! आता आपण Marathi touch मध्ये बोलूया।"
+                else -> "सीख लिया यार! अब मैं तुम्हारी सिखायी हुई भाषा और style में बात करूँगा।"
             }
             OrbStateBus.setSituation(SituationMood.SALUTE, detail = "Style learned")
             dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = reply))
@@ -426,7 +426,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 // Exit conversation phrase handling
                 val lowTrim = text.lowercase().trimEnd('.', '!', '?')
                 if (lowTrim in setOf("stop", "bye", "ok bye", "okay bye", "goodbye", "band ho ja", "band karo", "chup ho ja", "bas karo")) {
-                    val byeMsg = "Theek hai, jab zarurat ho tab Saim bolna."
+                    val byeMsg = "ठीक है, जब ज़रूरत हो तब सैम बोलना।"
                     dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = byeMsg))
                     voiceOut.enqueueSentence(byeMsg)
                     return@launch
@@ -459,7 +459,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     is FastIntentResult.AddVoiceReminder -> {
                         addReminder(fast.title, fast.minutesFromNow)
-                        val msg = "Done! ${fast.minutesFromNow} minute baad '${fast.title}' ka reminder set kar diya."
+                        val msg = "Done! ${fast.minutesFromNow} minute बाद '${fast.title}' का reminder set कर दिया।"
                         OrbStateBus.setSituation(SituationMood.ALARM_TIMER, detail = fast.title)
                         dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
                         voiceOut.enqueueSentence(msg)
@@ -468,7 +468,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     is FastIntentResult.AddVoiceTodo -> {
                         addTodo(fast.title)
                         dao.insertMemoryFact(MemoryFactEntity(key = "todo_note", value = fast.title))
-                        val msg = "Theek hai, '${fast.title}' maine to-do list may yaad rakh liya hai."
+                        val msg = "ठीक है, '${fast.title}' मैंने to-do list में याद रख लिया है।"
                         OrbStateBus.setSituation(SituationMood.SUCCESS, detail = fast.title)
                         dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
                         voiceOut.enqueueSentence(msg)
@@ -479,13 +479,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         val pendingReminders = dao.getPendingReminders()
                         val parts = buildList {
                             if (pendingTodos.isNotEmpty()) {
-                                add("To-do may: ${pendingTodos.take(5).joinToString(", ") { it.title }}")
+                                add("To-do में: ${pendingTodos.take(5).joinToString(", ") { it.title }}")
                             }
                             if (pendingReminders.isNotEmpty()) {
-                                add("Reminders may: ${pendingReminders.take(4).joinToString(", ") { it.title }}")
+                                add("Reminders में: ${pendingReminders.take(4).joinToString(", ") { it.title }}")
                             }
                         }
-                        val msg = if (parts.isEmpty()) "Abhi koi pending to-do ya reminder nahi hai." else parts.joinToString(". ")
+                        val msg = if (parts.isEmpty()) "अभी कोई pending to-do या reminder नहीं है।" else parts.joinToString("। ")
                         OrbStateBus.setSituation(SituationMood.CALENDAR, detail = "Tasks & Reminders")
                         dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
                         voiceOut.enqueueSentence(msg)

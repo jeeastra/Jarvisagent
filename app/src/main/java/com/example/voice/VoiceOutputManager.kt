@@ -122,20 +122,21 @@ class VoiceOutputManager(
     }
 
     fun enqueueSentence(text: String) {
-        val clean = sanitizeForSpeech(text)
+        val cfg = latestConfig
+        val isEnglishOnly = cfg.speakingLanguageStyle == "ENGLISH_NATURAL"
+        val clean = sanitizeForSpeech(text, isEnglishOnly)
         if (clean.isBlank()) return
 
         activeUtterances.incrementAndGet()
         _isSpeaking.value = true
 
-        val cfg = latestConfig
         val secrets = configStore.getSecrets()
         val voiceId = cleanVoiceId(activeVoiceIdOverride?.takeIf { it.isNotBlank() } ?: cfg.elevenLabsVoiceId)
         val apiKey = cleanSecret(secrets.elevenLabsApiKey)
 
         // Start ElevenLabs fetch IMMEDIATELY in parallel while previous sentence plays
         val audioFileDeferred = if (voiceId.isNotBlank() && apiKey.isNotBlank()) {
-            scope.async { fetchElevenLabsAudio(clean, voiceId, apiKey) }
+            scope.async { fetchElevenLabsAudio(clean, voiceId, apiKey, isEnglishOnly) }
         } else null
 
         val playJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
@@ -160,7 +161,7 @@ class VoiceOutputManager(
                     lastWarningShown = true
                     onWarningMessage("ElevenLabs Voice ID / Key set nahi hai — Android fallback voice active hai.")
                 }
-                speakAndroidTts(clean)
+                speakAndroidTts(clean, isEnglishOnly)
             } finally {
                 OrbStateBus.setAudioLevel(0f)
                 val remaining = activeUtterances.decrementAndGet().coerceAtLeast(0)
@@ -223,7 +224,13 @@ class VoiceOutputManager(
         }
         lastWarningShown = false
         activeVoiceIdOverride = cleanVoice
-        val (file, error) = fetchElevenLabsAudio("Hello! Haan yaar, meri voice bilkul ready hai.", cleanVoice, cleanKey)
+        val isEnglishOnly = latestConfig.speakingLanguageStyle == "ENGLISH_NATURAL"
+        val sample = if (isEnglishOnly) {
+            "Hello! I am Sam, and my voice is completely ready."
+        } else {
+            "हैलो! मैं सैम हूँ, और मेरी voice बिल्कुल तैयार है।"
+        }
+        val (file, error) = fetchElevenLabsAudio(sample, cleanVoice, cleanKey, isEnglishOnly)
         if (file != null) {
             lastWarningShown = false
             playMp3File(file)
@@ -273,30 +280,51 @@ class VoiceOutputManager(
         }
     }
 
-    private fun fetchElevenLabsAudio(text: String, voiceId: String, apiKey: String): Pair<File?, String?> {
+    private fun fetchElevenLabsAudio(
+        text: String,
+        voiceId: String,
+        apiKey: String,
+        isEnglishOnly: Boolean
+    ): Pair<File?, String?> {
         val cleanKey = cleanSecret(apiKey)
         val cleanVoice = cleanVoiceId(voiceId)
         if (cleanKey.isBlank() || cleanVoice.isBlank()) {
             return null to "API Key ya Voice ID khaali hai"
         }
-        // Use ultra-fast eleven_flash_v2_5 (~75ms) with latency optimization while keeping authentic Voice ID timbre
+        val hasDevanagari = text.any { it in '\u0900'..'\u097F' }
+        val langCode = if (!isEnglishOnly || hasDevanagari) "hi" else "en"
+
+        // Use fast eleven_flash_v2_5 with explicit language_code for crisp Hindi/Hinglish/English pronunciation
         val firstAttempt = callTtsEndpoint(
             text = text,
             voiceId = cleanVoice,
             apiKey = cleanKey,
             modelId = "eleven_flash_v2_5",
-            outputFormat = "mp3_44100_128"
+            outputFormat = "mp3_44100_128",
+            languageCode = langCode
         )
         if (firstAttempt.first != null) return firstAttempt
 
         val errLower = firstAttempt.second.orEmpty().lowercase()
-        if ("400" in errLower || "403" in errLower || "404" in errLower || "422" in errLower || "model" in errLower || "format" in errLower) {
+        if ("400" in errLower || "403" in errLower || "404" in errLower || "422" in errLower || "model" in errLower || "language" in errLower || "format" in errLower) {
+            // Retry Flash without explicit language_code, then fall back to Multilingual v2
+            val retryFlash = callTtsEndpoint(
+                text = text,
+                voiceId = cleanVoice,
+                apiKey = cleanKey,
+                modelId = "eleven_flash_v2_5",
+                outputFormat = "mp3_44100_128",
+                languageCode = null
+            )
+            if (retryFlash.first != null) return retryFlash
+
             val fallbackAttempt = callTtsEndpoint(
                 text = text,
                 voiceId = cleanVoice,
                 apiKey = cleanKey,
                 modelId = "eleven_multilingual_v2",
-                outputFormat = "mp3_22050_32"
+                outputFormat = "mp3_22050_32",
+                languageCode = null
             )
             if (fallbackAttempt.first != null) return fallbackAttempt
         }
@@ -308,13 +336,18 @@ class VoiceOutputManager(
         voiceId: String,
         apiKey: String,
         modelId: String,
-        outputFormat: String
+        outputFormat: String,
+        languageCode: String?
     ): Pair<File?, String?> {
         return try {
-            val url = "https://api.elevenlabs.io/v1/text-to-speech/$voiceId?output_format=$outputFormat&optimize_streaming_latency=3"
+            val url = "https://api.elevenlabs.io/v1/text-to-speech/$voiceId?output_format=$outputFormat&optimize_streaming_latency=2"
             val bodyJson = JSONObject().apply {
                 put("text", text)
                 put("model_id", modelId)
+                if (!languageCode.isNullOrBlank()) {
+                    put("language_code", languageCode)
+                }
+                put("apply_text_normalization", "on")
             }
             val req = Request.Builder()
                 .url(url)
@@ -395,12 +428,12 @@ class VoiceOutputManager(
         done.await()
     }
 
-    private suspend fun speakAndroidTts(text: String) {
+    private suspend fun speakAndroidTts(text: String, isEnglishOnly: Boolean) {
         if (!ttsReady || androidTts == null) return
         val hasDevanagari = text.any { it in '\u0900'..'\u097F' }
-        if (hasDevanagari && ttsSupportsHiIn) {
+        if ((!isEnglishOnly || hasDevanagari) && ttsSupportsHiIn) {
             androidTts?.language = Locale("hi", "IN")
-        } else if (!hasDevanagari && ttsSupportsEnIn) {
+        } else if (ttsSupportsEnIn) {
             androidTts?.language = Locale("en", "IN")
         }
         val done = CompletableDeferred<Unit>()
@@ -424,13 +457,13 @@ class VoiceOutputManager(
         done.await()
     }
 
-    private fun sanitizeForSpeech(raw: String): String {
+    private fun sanitizeForSpeech(raw: String, isEnglishOnly: Boolean): String {
         val noMarkdown = raw
             .replace(Regex("->|<-|=>|<==>|-->|→|←"), " ")
             .replace(Regex("[{}\\[\\]<>()\\\\]"), " ")
             .replace(Regex("[*_`#~|]"), " ")
             .replace('_', ' ')
-            .replace(Regex("https?://\\S+"), "link")
+            .replace(Regex("https?://\\S+"), if (isEnglishOnly) "link" else "लिंक")
         val sb = StringBuilder(noMarkdown.length)
         var i = 0
         while (i < noMarkdown.length) {
@@ -448,52 +481,252 @@ class VoiceOutputManager(
             i += charCount
         }
         val stripped = sb.toString().replace(Regex("\\s+"), " ").trim()
-        return normalizeForPronunciation(stripped)
+        return normalizeForPronunciation(stripped, isEnglishOnly)
     }
 
     companion object {
-        fun normalizeForPronunciation(input: String): String {
+        private val WORD_REGEX = Regex("\\b[A-Za-z]+\\b")
+        private val ENGLISH_ME_VERBS = setOf(
+            "tell", "call", "help", "remind", "let", "give", "ask", "show", "send",
+            "text", "email", "message", "ping", "wake", "excuse", "forgive", "trust",
+            "join", "follow", "watch", "hear", "listen", "see", "leave", "for", "with", "to", "from"
+        )
+
+        private val UNAMBIGUOUS_HINDI_MAP = mapOf(
+            "haan" to "हाँ", "han" to "हाँ", "nahi" to "नहीं", "nhi" to "नहीं", "naahi" to "नहीं",
+            "kyon" to "क्यों", "kyun" to "क्यों", "kyu" to "क्यों", "kyunki" to "क्योंकि",
+            "kya" to "क्या", "kaise" to "कैसे", "kaisa" to "कैसा", "kaisi" to "कैसी",
+            "kab" to "कब", "kaha" to "कहाँ", "kahaan" to "कहाँ", "kaun" to "कौन",
+            "kitna" to "कितना", "kitni" to "कितनी", "kitne" to "कितने",
+            "abhi" to "अभी", "aaj" to "आज", "kal" to "कल", "parso" to "परसों",
+            "subah" to "सुबह", "shaam" to "शाम", "raat" to "रात", "dopahar" to "दोपहर",
+            "baje" to "बजे", "bajkar" to "बजकर", "ghante" to "घंटे", "ghanta" to "घंटा",
+            "theek" to "ठीक", "thik" to "ठीक", "badhiya" to "बढ़िया", "badiya" to "बढ़िया",
+            "achha" to "अच्छा", "achcha" to "अच्छा", "accha" to "अच्छा", "sahi" to "सही", "galat" to "गलत",
+            "karo" to "करो", "kro" to "करो", "kr" to "कर", "karna" to "करना", "krna" to "करना",
+            "karne" to "करने", "krne" to "करने", "karta" to "करता", "karti" to "करती",
+            "karte" to "करते", "krte" to "करते", "karu" to "करूँ", "karun" to "करूँ",
+            "karunga" to "करूँगा", "karungi" to "करूँगी", "kiya" to "किया", "kiye" to "किये",
+            "raha" to "रहा", "rha" to "रहा", "rahi" to "रही", "rhi" to "रही", "rahe" to "रहे", "rhe" to "रहे",
+            "gaya" to "गया", "gayi" to "गयी", "gaye" to "गये", "gai" to "गयी",
+            "diya" to "दिया", "diye" to "दिये", "liya" to "लिया", "liye" to "लिये",
+            "aaya" to "आया", "aayi" to "आयी", "aaye" to "आये",
+            "batao" to "बताओ", "btao" to "बताओ", "bata" to "बता", "batata" to "बताता",
+            "bataunga" to "बताऊँगा", "batau" to "बताऊँ",
+            "suno" to "सुनो", "sunao" to "सुनाओ", "sunata" to "सुनाता", "sunau" to "सुनाऊँ",
+            "dekho" to "देखो", "dekha" to "देखा", "dekhna" to "देखना", "dekhta" to "देखता", "dekh" to "देख",
+            "kholo" to "खोलो", "khol" to "खोल", "khula" to "खुला", "khul" to "खुल",
+            "chalao" to "चलाओ", "chalu" to "चालू", "chalta" to "चलता", "chalte" to "चलते", "chala" to "चला",
+            "bhai" to "भाई", "yaar" to "यार", "dost" to "दोस्त", "bhidu" to "भिड़ू", "veere" to "वीरे", "bhava" to "भावा",
+            "arre" to "अरे", "chalo" to "चलो", "ruko" to "रुको",
+            "bolna" to "बोलना", "bolo" to "बोलो", "bolega" to "बोलेगा", "bolunga" to "बोलूँगा",
+            "baat" to "बात", "baatein" to "बातें", "kaam" to "काम", "naam" to "नाम", "samay" to "समय",
+            "mausam" to "मौसम", "barish" to "बारिश", "garmi" to "गर्मी", "thandi" to "ठंडी", "sardi" to "सर्दी",
+            "taapman" to "तापमान", "awaaz" to "आवाज़", "awaz" to "आवाज़",
+            "jyada" to "ज़्यादा", "zyada" to "ज़्यादा", "thoda" to "थोड़ा", "thodi" to "थोड़ी", "thode" to "थोड़े",
+            "bahut" to "बहुत", "bohot" to "बहुत", "bilkul" to "बिल्कुल", "ekdam" to "एकदम", "sirf" to "सिर्फ",
+            "lekin" to "लेकिन", "magar" to "मगर", "phir" to "फिर", "fir" to "फिर",
+            "pehle" to "पहले", "pahle" to "पहले", "baad" to "बाद", "aage" to "आगे",
+            "peeche" to "पीछे", "piche" to "पीछे", "upar" to "ऊपर", "neeche" to "नीचे", "niche" to "नीचे",
+            "andar" to "अंदर", "bahar" to "बाहर", "saath" to "साथ", "sath" to "साथ", "paas" to "पास",
+            "sab" to "सब", "kuch" to "कुछ", "kuchh" to "कुछ", "koi" to "कोई",
+            "yaha" to "यहाँ", "yahaan" to "यहाँ", "waha" to "वहाँ", "wahaan" to "वहाँ",
+            "idhar" to "इधर", "udhar" to "उधर", "jaha" to "जहाँ", "jab" to "जब", "agar" to "अगर",
+            "toh" to "तो", "bhi" to "भी", "aur" to "और",
+            "hu" to "हूँ", "hoon" to "हूँ", "hun" to "हूँ", "hai" to "है", "hain" to "हैं",
+            "tha" to "था", "thi" to "थी", "hoga" to "होगा", "hogi" to "होगी", "honge" to "होंगे",
+            "hua" to "हुआ", "hui" to "हुई", "huye" to "हुए", "hona" to "होना", "ho" to "हो",
+            "mera" to "मेरा", "meri" to "मेरी", "mere" to "मेरे",
+            "tera" to "तेरा", "teri" to "तेरी", "tere" to "तेरे",
+            "hamara" to "हमारा", "hamari" to "हमारी", "hamare" to "हमारे",
+            "tumhara" to "तुम्हारा", "tumhari" to "तुम्हारी", "tumhare" to "तुम्हारे",
+            "apna" to "अपना", "apni" to "अपनी", "apne" to "अपने",
+            "tum" to "तुम", "aap" to "आप", "aapka" to "आपका", "aapki" to "आपकी", "aapke" to "आपके",
+            "maine" to "मैंने", "mne" to "मैंने", "mujhe" to "मुझे", "mujhko" to "मुझको",
+            "tujhe" to "तुझे", "tumhe" to "तुम्हें", "unhe" to "उन्हें",
+            "inko" to "इनको", "unko" to "उनको", "isko" to "इसको", "usko" to "उसको",
+            "yeh" to "यह", "ye" to "ये", "woh" to "वह", "wo" to "वो",
+            "kisi" to "किसी", "kis" to "किस", "jis" to "जिस", "jisko" to "जिसको",
+            "matlab" to "मतलब", "mtlb" to "मतलब", "zarurat" to "ज़रूरत", "zaroor" to "ज़रूर", "madad" to "मदद",
+            "seekho" to "सीखो", "seekhna" to "सीखना", "seekh" to "सीख", "sikhao" to "सिखाओ", "sikhaya" to "सिखाया",
+            "yaad" to "याद", "bhool" to "भूल", "bhul" to "भूल", "bhula" to "भुला", "samajh" to "समझ",
+            "pata" to "पता", "lagao" to "लगाओ", "laga" to "लगा", "lage" to "लगे",
+            "rakho" to "रखो", "rakhna" to "रखना", "rakha" to "रखा", "rakh" to "रख",
+            "bhejo" to "भेजो", "bhej" to "भेज", "bheja" to "भेजा",
+            "likho" to "लिखो", "likh" to "लिख", "padh" to "पढ़", "padho" to "पढ़ो",
+            "khatam" to "ख़त्म", "shuru" to "शुरू", "taiyar" to "तैयार",
+            "pehla" to "पहला", "pehli" to "पहली", "doosra" to "दूसरा", "dusra" to "दूसरा",
+            "pichhla" to "पिछला", "pichla" to "पिछला", "agla" to "अगला", "agli" to "अगली",
+            "naya" to "नया", "nayi" to "नयी", "naye" to "नये", "purana" to "पुराना", "purani" to "पुरानी",
+            "bada" to "बड़ा", "badi" to "बड़ी", "chhota" to "छोटा", "chota" to "छोटा", "chhoti" to "छोटी",
+            "halka" to "हल्का", "tezz" to "तेज़", "tez" to "तेज़", "dheere" to "धीरे", "dhire" to "धीरे",
+            "shanti" to "शांति", "aankh" to "आँख", "aankho" to "आँखों",
+            "pani" to "पानी", "paani" to "पानी", "khana" to "खाना", "peene" to "पीने", "pine" to "पीने",
+            "ghana" to "घणा", "ghani" to "घणी", "vadhiya" to "वधिया", "jhakaas" to "झकास",
+            "bhasha" to "भाषा", "tareeka" to "तरीका", "tarika" to "तरीका", "andaz" to "अंदाज़",
+            "waqt" to "वक्त", "hafta" to "हफ्ता", "hafte" to "हफ्ते", "mahina" to "महीना", "saal" to "साल",
+            "bachi" to "बची", "bacha" to "बचा", "bache" to "बचे", "pahunch" to "पहुँच",
+            "garam" to "गरम", "thanda" to "ठंडा", "kaafi" to "काफ़ी", "kafi" to "काफ़ी",
+            "jao" to "जाओ", "aao" to "आओ", "lao" to "लाओ", "khao" to "खाओ", "piyo" to "पियो",
+            "socho" to "सोचो", "soch" to "सोच", "dhyan" to "ध्यान", "khush" to "खुश", "dukhi" to "दुखी",
+            "mubarak" to "मुबारक", "shukriya" to "शुक्रिया", "dhanyawad" to "धन्यवाद",
+            "namaste" to "नमस्ते", "namaskar" to "नमस्कार",
+            "jodo" to "जोड़ो", "hatao" to "हटाओ", "badhao" to "बढ़ाओ", "ghatao" to "घटाओ",
+            "chhupao" to "छुपाओ", "chhupa" to "छुपा", "dikhao" to "दिखाओ", "dikha" to "दिखा",
+            "rokne" to "रोकने", "dabao" to "दबाओ", "lagao" to "लगाओ", "kholna" to "खोलना",
+            "chalna" to "चलना", "behtar" to "बेहतर", "poochho" to "पूछो", "puchho" to "पूछो",
+            "samjho" to "समझो", "samjhao" to "समझाओ", "sikho" to "सीखो", "sikhao" to "सिखाओ",
+            "batiyaib" to "बतियाइब", "tuhade" to "तुहाड़े", "naal" to "नाल", "vich" to "विच",
+            "apn" to "आपन", "aata" to "आता", "aapn" to "आपण", "apun" to "अपुन"
+        )
+
+        private val CONTEXTUAL_HINDI_PARTICLES = mapOf(
+            "ka" to "का", "ki" to "की", "ke" to "के", "ko" to "को",
+            "se" to "से", "ne" to "ने", "mein" to "में", "pe" to "पे",
+            "tak" to "तक", "ab" to "अब", "kar" to "कर"
+        )
+
+        private val NEIGHBOR_DEVANAGARI_PARTICLES = mapOf(
+            "me" to "में", "par" to "पर", "main" to "मैं", "may" to "में",
+            "do" to "दो", "de" to "दे", "le" to "ले", "hi" to "ही",
+            "band" to "बंद", "kam" to "कम", "din" to "दिन", "bar" to "बार",
+            "bas" to "बस", "tab" to "तब", "to" to "तो", "hum" to "हम", "h" to "है"
+        )
+
+        fun normalizeForPronunciation(input: String, isEnglishOnly: Boolean = false): String {
             if (input.isBlank()) return ""
+            val saimSpoken = if (isEnglishOnly) "Sam" else "सैम"
+            val jarvisSpoken = if (isEnglishOnly) "Jarvis" else "जार्विस"
             var text = input
-                .replace(Regex("(?i)j\\.?a\\.?r\\.?v\\.?i\\.?s\\.?"), "Jarvis")
-                .replace(Regex("\\bSAIM\\b"), "Saim")
-                .replace(Regex("(?i)\\bsaim\\b"), "Saim")
+                .replace(Regex("(?i)j\\.?a\\.?r\\.?v\\.?i\\.?s\\.?"), jarvisSpoken)
+                .replace(Regex("\\bSAIM\\b"), saimSpoken)
+                .replace(Regex("(?i)\\bsaim\\b"), saimSpoken)
+                // Time formats: 5:30 PM -> 5 बजकर 30 मिनट P M (Hindi) or 5 30 P M (English)
+                .replace(Regex("(?i)\\b(\\d{1,2}):00\\s*(AM|PM)\\b")) { m ->
+                    val hr = m.groupValues[1]
+                    val ap = m.groupValues[2].uppercase().toCharArray().joinToString(" ")
+                    if (isEnglishOnly) "$hr o clock $ap" else "$hr बजे $ap"
+                }
+                .replace(Regex("(?i)\\b(\\d{1,2}):(\\d{2})\\s*(AM|PM)\\b")) { m ->
+                    val hr = m.groupValues[1]
+                    val min = m.groupValues[2]
+                    val ap = m.groupValues[3].uppercase().toCharArray().joinToString(" ")
+                    if (isEnglishOnly) "$hr $min $ap" else "$hr बजकर $min मिनट $ap"
+                }
+                .replace(Regex("\\b(\\d{1,2}):(\\d{2})\\b")) { m ->
+                    val hr = m.groupValues[1]
+                    val min = m.groupValues[2]
+                    if (isEnglishOnly) "$hr $min" else "$hr बजकर $min मिनट"
+                }
+                // Currency
+                .replace(Regex("₹\\s*(\\d+(?:\\.\\d+)?)")) { m ->
+                    if (isEnglishOnly) "${m.groupValues[1]} rupees" else "${m.groupValues[1]} रुपये"
+                }
+                .replace(Regex("(?i)\\bRs\\.?\\s*(\\d+(?:\\.\\d+)?)\\b")) { m ->
+                    if (isEnglishOnly) "${m.groupValues[1]} rupees" else "${m.groupValues[1]} रुपये"
+                }
+                .replace(Regex("\\$\\s*(\\d+(?:\\.\\d+)?)")) { m ->
+                    if (isEnglishOnly) "${m.groupValues[1]} dollars" else "${m.groupValues[1]} डॉलर"
+                }
+                // Percentages, degrees, units
                 .replace(Regex("(\\d+(?:\\.\\d+)?)\\s*%"), "$1 percent")
                 .replace(Regex("(\\d+(?:\\.\\d+)?)\\s*°\\s*C\\b", RegexOption.IGNORE_CASE), "$1 degree celsius")
+                .replace(Regex("(\\d+(?:\\.\\d+)?)\\s*°\\s*F\\b", RegexOption.IGNORE_CASE), "$1 degree fahrenheit")
                 .replace("°", " degree ")
-                .replace(Regex("(\\d+)\\s*hrs?\\b", RegexOption.IGNORE_CASE), "$1 hour")
-                .replace(Regex("(\\d+)\\s*mins?\\b", RegexOption.IGNORE_CASE), "$1 minute")
-                .replace(Regex("(\\d+)\\s*secs?\\b", RegexOption.IGNORE_CASE), "$1 second")
+                .replace(Regex("\\b(\\d+)\\s*hrs?\\.?\\b", RegexOption.IGNORE_CASE), "$1 hour")
+                .replace(Regex("\\b(\\d+)\\s*mins?\\.?\\b", RegexOption.IGNORE_CASE), "$1 minute")
+                .replace(Regex("\\b(\\d+)\\s*secs?\\.?\\b", RegexOption.IGNORE_CASE), "$1 second")
+                .replace(Regex("\\b(\\d+)\\s*ms\\b", RegexOption.IGNORE_CASE), "$1 millisecond")
+                .replace(Regex("\\b(\\d+(?:\\.\\d+)?)\\s*km/h\\b", RegexOption.IGNORE_CASE), "$1 kilometer per hour")
+                .replace(Regex("\\b(\\d+(?:\\.\\d+)?)\\s*km\\b", RegexOption.IGNORE_CASE), "$1 kilometer")
+                .replace(Regex("\\b(\\d+(?:\\.\\d+)?)\\s*kg\\b", RegexOption.IGNORE_CASE), "$1 kilogram")
                 .replace(Regex("(\\d+(?:\\.\\d+)?)\\s*GB\\b"), "$1 G B")
                 .replace(Regex("(\\d+(?:\\.\\d+)?)\\s*MB\\b"), "$1 M B")
-                .replace(Regex("\\bOK\\b"), "okay")
-                .replace(Regex("\\bDND\\b"), "Do Not Disturb")
+                .replace(Regex("(\\d+(?:\\.\\d+)?)\\s*KB\\b"), "$1 K B")
+                .replace(Regex("(\\d+(?:\\.\\d+)?)\\s*TB\\b"), "$1 T B")
+                .replace(Regex("\\bOK\\b"), if (isEnglishOnly) "okay" else "ओके")
+                .replace(Regex("\\bDND\\b"), if (isEnglishOnly) "Do Not Disturb" else "डू नॉट डिस्टर्ब")
+                .replace(Regex("\\bSOS\\b"), if (isEnglishOnly) "S O S" else "एस ओ एस")
+                .replace(Regex("\\bOTP\\b"), if (isEnglishOnly) "O T P" else "ओ टी पी")
+                .replace(Regex("\\bSMS\\b"), if (isEnglishOnly) "S M S" else "एस एम एस")
+                .replace(Regex("\\bAPK\\b"), if (isEnglishOnly) "A P K" else "ए पी के")
+                .replace(Regex("\\bPDF\\b"), if (isEnglishOnly) "P D F" else "पी डी एफ")
+                .replace(Regex("\\bUSB\\b"), if (isEnglishOnly) "U S B" else "यू एस बी")
+                .replace(Regex("\\bGPS\\b"), if (isEnglishOnly) "G P S" else "जी पी एस")
+                .replace(Regex("\\bAPI\\b"), if (isEnglishOnly) "A P I" else "ए पी आई")
+                .replace(Regex("\\bURL\\b"), if (isEnglishOnly) "U R L" else "यू आर एल")
+                .replace(Regex("\\bTTS\\b"), if (isEnglishOnly) "T T S" else "टी टी एस")
+                .replace(Regex("\\bSTT\\b"), if (isEnglishOnly) "S T T" else "एस टी टी")
+                .replace(Regex("\\bUI\\b"), if (isEnglishOnly) "U I" else "यू आई")
+                .replace(Regex("\\bAI\\b"), if (isEnglishOnly) "A I" else "ए आई")
+                .replace(Regex("(?i)\\bwi-?fi\\b"), if (isEnglishOnly) "Wi-Fi" else "वाईफाई")
+                .replace(Regex("\\bAM\\b"), "A M")
+                .replace(Regex("\\bPM\\b"), "P M")
+                .replace(" & ", if (isEnglishOnly) " and " else " और ")
                 .replace(Regex("(?<=\\p{L})/(?=\\p{L})"), " ")
 
-            val hasDevanagari = text.any { it in '\u0900'..'\u097F' }
-            if (!hasDevanagari) {
-                text = text
-                    .replace(Regex("\\bkr\\b"), "kar")
-                    .replace(Regex("\\bkrna\\b"), "karna")
-                    .replace(Regex("\\bkrne\\b"), "karne")
-                    .replace(Regex("\\bkrte\\b"), "karte")
-                    .replace(Regex("\\bkro\\b"), "karo")
-                    .replace(Regex("\\brha\\b"), "raha")
-                    .replace(Regex("\\brhi\\b"), "rahi")
-                    .replace(Regex("\\brhe\\b"), "rahe")
-                    .replace(Regex("\\bmne\\b"), "maine")
-                    .replace(Regex("\\bbta\\b"), "bata")
-                    .replace(Regex("\\bbtao\\b"), "batao")
-                    .replace(Regex("\\bnhi\\b"), "nahi")
-                    .replace(Regex("\\bmtlb\\b"), "matlab")
-                    .replace(Regex("\\bhoon\\b", RegexOption.IGNORE_CASE), "hu")
-                    .replace(Regex("\\bkarun\\b", RegexOption.IGNORE_CASE), "karu")
-                    .replace(Regex("\\bjaun\\b", RegexOption.IGNORE_CASE), "jau")
-                    .replace(Regex("\\bdekhun\\b", RegexOption.IGNORE_CASE), "dekhu")
-                    .replace(Regex("\\bmein\\b", RegexOption.IGNORE_CASE), "may")
-                    .replace(Regex("\\bhain\\b", RegexOption.IGNORE_CASE), "hai")
+            if (!isEnglishOnly) {
+                text = convertHinglishWordsToDevanagari(text)
             }
             return text.replace(Regex("\\s+"), " ").trim()
+        }
+
+        private fun convertHinglishWordsToDevanagari(input: String): String {
+            // Pass 1: Replace unambiguous Romanized Hindi words with native Devanagari
+            val pass1 = WORD_REGEX.replace(input) { match ->
+                UNAMBIGUOUS_HINDI_MAP[match.value.lowercase()] ?: match.value
+            }
+
+            // Pass 2: Replace contextual Hindi particles only if the sentence has Devanagari context
+            val hasDevanagari = pass1.any { it in '\u0900'..'\u097F' }
+            if (!hasDevanagari) return pass1
+
+            val tokens = Regex("([A-Za-z\\u0900-\\u097F]+|[^A-Za-z\\u0900-\\u097F]+)").findAll(pass1)
+                .map { it.value }
+                .toMutableList()
+
+            fun prevWord(idx: Int): String {
+                var i = idx - 1
+                while (i >= 0) {
+                    if (tokens[i].any { it.isLetter() }) return tokens[i]
+                    i--
+                }
+                return ""
+            }
+
+            fun nextWord(idx: Int): String {
+                var i = idx + 1
+                while (i < tokens.size) {
+                    if (tokens[i].any { it.isLetter() }) return tokens[i]
+                    i++
+                }
+                return ""
+            }
+
+            for (i in tokens.indices) {
+                val tok = tokens[i]
+                if (!tok.all { it in 'A'..'Z' || it in 'a'..'z' }) continue
+                val low = tok.lowercase()
+
+                val mapped = CONTEXTUAL_HINDI_PARTICLES[low]
+                if (mapped != null) {
+                    tokens[i] = mapped
+                    continue
+                }
+
+                val neighborCandidate = NEIGHBOR_DEVANAGARI_PARTICLES[low]
+                if (neighborCandidate != null) {
+                    val prev = prevWord(i)
+                    val next = nextWord(i)
+                    val prevHasDev = prev.any { it in '\u0900'..'\u097F' }
+                    val nextHasDev = next.any { it in '\u0900'..'\u097F' }
+                    if (low == "me" && prev.lowercase() in ENGLISH_ME_VERBS) continue
+                    if (prevHasDev || nextHasDev) {
+                        tokens[i] = neighborCandidate
+                    }
+                }
+            }
+            return tokens.joinToString("")
         }
     }
 

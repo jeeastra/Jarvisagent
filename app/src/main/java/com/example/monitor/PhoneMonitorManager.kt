@@ -95,26 +95,26 @@ class PhoneMonitorManager(
 
         // Check battery & temperature alerts (throttled to once per 20 min)
         if (pct <= 15 && !charging && canFireAlert("battery_low", 20 * 60_000L)) {
-            val msg = "Battery sirf $pct percent bachi hai, charger laga lo yaar."
+            val msg = "Battery सिर्फ $pct percent बची है, charger लगा लो यार।"
             logAndAlert("BATTERY", msg, SituationMood.BATTERY, onAlertSpeak)
         }
         if (tempC >= 42.0f && canFireAlert("overheat", 15 * 60_000L)) {
-            val msg = "Phone kaafi garam ho raha hai, temperature ${tempC.toInt()} degree celsius pahunch gaya."
+            val msg = "Phone काफ़ी गरम हो रहा है, temperature ${tempC.toInt()} degree celsius पहुँच गया।"
             logAndAlert("MONITOR", msg, SituationMood.TEMPERATURE, onAlertSpeak)
         }
         if (freeGb < 1.5f && canFireAlert("storage_low", 60 * 60_000L)) {
-            val msg = "Storage kaafi kam hai, sirf ${"%.1f".format(freeGb)} GB bachi hai."
+            val msg = "Storage काफ़ी कम है, सिर्फ ${"%.1f".format(freeGb)} GB बची है।"
             logAndAlert("MONITOR", msg, SituationMood.STORAGE, onAlertSpeak)
         }
 
         // Check Instagram / daily screen time limits
         val instaMin = usageList.firstOrNull { it.packageName.contains("instagram", true) }?.minutesToday ?: 0
         if (instaMin >= cfg.instaLimitMin && cfg.instaLimitMin > 0 && canFireAlert("insta_limit", 30 * 60_000L)) {
-            val msg = "Instagram aaj $instaMin minute ho chuka hai, thoda break le lo."
+            val msg = "Instagram आज $instaMin minute हो चुका है, थोड़ा break ले लो।"
             logAndAlert("MONITOR", msg, SituationMood.MONITOR_ALERT, onAlertSpeak)
         }
         if (totalMin >= cfg.dailyScreenLimitMin && cfg.dailyScreenLimitMin > 0 && canFireAlert("daily_limit", 45 * 60_000L)) {
-            val msg = "Aaj ka screen time ${totalMin / 60} ghante se upar chala gaya, aankho ko aaram do."
+            val msg = "आज का screen time ${totalMin / 60} घंटे से ऊपर चला गया, आँखों को आराम दो।"
             logAndAlert("MONITOR", msg, SituationMood.MONITOR_ALERT, onAlertSpeak)
         }
 
@@ -124,7 +124,7 @@ class PhoneMonitorManager(
         val hourNow = calNow.get(Calendar.HOUR_OF_DAY)
         if (hourNow == cfg.morningBriefHour && lastMorningBriefDay != dayOfYear) {
             lastMorningBriefDay = dayOfYear
-            val msg = "Good morning ${cfg.userName}! Nayi subah, badhiya energy ke saath din shuru karte hai. Puchho toh aaj ka mausam, calendar aur to-do sunau."
+            val msg = "Good morning ${cfg.userName}! नयी सुबह, बढ़िया energy के साथ दिन शुरू करते हैं। पूछो तो आज का मौसम, calendar और to-do सुनाऊँ।"
             logAndAlert("BRIEF", msg, SituationMood.MORNING_SUN, onAlertSpeak)
         }
 
@@ -139,7 +139,7 @@ class PhoneMonitorManager(
             if (lastInteraction > 0L && idleMs >= 30 * 60_000L && canFireAlert("free_time_checkin", 90 * 60_000L)) {
                 freeTimeCountToday++
                 configStore.recordInteraction()
-                val msg = "Are ${cfg.userName}, kaafi der se shanti hai! Koi naya idea aaya ya thoda pani pi liya?"
+                val msg = "अरे ${cfg.userName}, काफ़ी देर से शांति है! कोई नया idea आया या थोड़ा पानी पी लिया?"
                 logAndAlert("CHECKIN", msg, SituationMood.CURIOUS, onAlertSpeak)
             }
         }
@@ -207,10 +207,10 @@ class PhoneMonitorManager(
     fun buildUsageReportHinglish(): String {
         val h = _health.value
         if (!h.usagePermissionGranted) {
-            return "Usage Access permission abhi band hai, Settings se ON kar do toh poora report batau."
+            return "Usage Access permission अभी बंद है, Settings से ऑन कर दो तो पूरा report बताऊँ।"
         }
         val top = h.topAppsToday.take(3).joinToString(", ") { "${it.appLabel} ${it.minutesToday} minute" }
-        return "Aaj kul screen time ${h.totalScreenMinutesToday} minute hai. Top apps: $top. Battery ${h.batteryPercent} percent aur temperature ${h.batteryTempC.toInt()} degree celsius hai."
+        return "आज कुल screen time ${h.totalScreenMinutesToday} minute है। Top apps: $top। Battery ${h.batteryPercent} percent और temperature ${h.batteryTempC.toInt()} degree celsius है।"
     }
 
     private fun queryTodayUsage(): List<AppUsageItem> {

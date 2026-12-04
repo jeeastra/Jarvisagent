@@ -91,9 +91,9 @@ class FastIntentRouter(
         if (lower.containsAny("kaun sa app khula", "kis app me hoon", "which app is open", "home screen pe hoon", "screen pe kya hai")) {
             val state = JarvisAccess.liveState.value
             val reply = when {
-                state.isHomeScreen -> "Abhi tum home screen par ho."
-                state.appLabel.isNotBlank() && state.appLabel != "Unknown" -> "Abhi ${state.appLabel} khula hua hai."
-                else -> "Screen ka pata nahi chal pa raha, ek baar Accessibility check kar lo."
+                state.isHomeScreen -> "अभी तुम home screen पर हो।"
+                state.appLabel.isNotBlank() && state.appLabel != "Unknown" -> "अभी ${state.appLabel} खुला हुआ है।"
+                else -> "Screen का पता नहीं चल पा रहा, एक बार Accessibility check कर लो।"
             }
             return FastIntentResult.Handled(reply, SituationMood.FOCUSED)
         }
@@ -104,7 +104,7 @@ class FastIntentRouter(
             val hr = alarmMatch.groupValues[1].toIntOrNull() ?: 7
             val min = alarmMatch.groupValues[2].toIntOrNull() ?: 0
             val ok = deviceTools.setSystemAlarm(hr, min)
-            val reply = if (ok) "$hr bajkar $min minute ka alarm laga diya." else "Alarm set nahi ho paya."
+            val reply = if (ok) "$hr बजकर $min मिनट का alarm लगा दिया।" else "Alarm set नहीं हो पाया।"
             return FastIntentResult.Handled(reply, if (ok) SituationMood.ALARM_TIMER else SituationMood.CAUTION)
         }
         val timerMatch = Regex("(?i)timer\\s+(\\d+)\\s*(min|minute|minutes|sec|second|seconds)?").find(lower)
@@ -113,7 +113,7 @@ class FastIntentRouter(
             val isSec = timerMatch.groupValues[2].startsWith("sec")
             val secs = if (isSec) value else value * 60
             val ok = deviceTools.setSystemTimer(secs)
-            val reply = if (ok) "$value ${if (isSec) "second" else "minute"} ka timer chalu kar diya." else "Timer set nahi ho paya."
+            val reply = if (ok) "$value ${if (isSec) "सेकंड" else "मिनट"} का timer चालू कर दिया।" else "Timer set नहीं हो पाया।"
             return FastIntentResult.Handled(reply, if (ok) SituationMood.ALARM_TIMER else SituationMood.CAUTION)
         }
         if (lower.containsAny("aaj calendar", "calendar events", "aaj ki meeting", "schedule kya hai")) {
@@ -122,14 +122,14 @@ class FastIntentRouter(
         if (lower.containsAny("shortcut pin", "home screen shortcut")) {
             val ok = deviceTools.pinJarvisQuickShortcut()
             return FastIntentResult.Handled(
-                if (ok) "Home screen par Saim shortcut pin karne ka option bhej diya." else "Shortcut pin support nahi hai.",
+                if (ok) "Home screen पर सैम shortcut pin करने का option भेज दिया।" else "Shortcut pin support नहीं है।",
                 SituationMood.DESIGN
             )
         }
         if (lower.containsAny("wallpaper badlo", "saim wallpaper", "jarvis wallpaper")) {
             val ok = deviceTools.setJarvisWallpaper()
             return FastIntentResult.Handled(
-                if (ok) "Wallpaper Saim theme par set kar diya." else "Wallpaper set nahi ho paya.",
+                if (ok) "Wallpaper सैम theme पर set कर दिया।" else "Wallpaper set नहीं हो पाया।",
                 SituationMood.DESIGN
             )
         }
@@ -138,7 +138,7 @@ class FastIntentRouter(
             val num = callNumMatch.groupValues[1].replace(" ", "")
             val ok = deviceTools.placeCall(num)
             return FastIntentResult.Handled(
-                if (ok) "$num par call laga raha hu." else "Call nahi lag payi.",
+                if (ok) "$num पर call लगा रहा हूँ।" else "Call नहीं लग पायी।",
                 SituationMood.CALL
             )
         }
@@ -146,11 +146,11 @@ class FastIntentRouter(
         // 5. Time & Date
         if (lower.containsAny("kitne baje", "time kya", "samay kya", "what time")) {
             val sdf = SimpleDateFormat("h:mm a", Locale.US)
-            return FastIntentResult.Handled("Abhi ${sdf.format(Date())} baje hai.", SituationMood.ALARM_TIMER)
+            return FastIntentResult.Handled("अभी ${sdf.format(Date())} हुए हैं।", SituationMood.ALARM_TIMER)
         }
         if (lower.containsAny("kaun sa din", "aaj date", "tarikh", "what day", "today's date")) {
             val sdf = SimpleDateFormat("EEEE, d MMMM yyyy", Locale.US)
-            return FastIntentResult.Handled("Aaj ${sdf.format(Date())} hai.", SituationMood.ALARM_TIMER)
+            return FastIntentResult.Handled("आज ${sdf.format(Date())} है।", SituationMood.ALARM_TIMER)
         }
 
         // 6. Battery
@@ -159,9 +159,9 @@ class FastIntentRouter(
             val pct = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
             val charging = bm?.isCharging ?: false
             val msg = when {
-                pct < 0 -> "Battery status nahi mil paya."
-                charging -> "Battery $pct percent hai aur charge ho rahi hai."
-                else -> "Battery $pct percent bachi hai."
+                pct < 0 -> "Battery status नहीं मिल पाया।"
+                charging -> "Battery $pct percent है और charge हो रही है।"
+                else -> "Battery $pct percent बची है।"
             }
             return FastIntentResult.Handled(msg, SituationMood.BATTERY)
         }
@@ -169,11 +169,11 @@ class FastIntentRouter(
         // 7. Torch / Flashlight / Brightness / Rotation / DND
         if (lower.containsAny("torch on", "torch jalao", "flashlight on", "light jalao")) {
             setTorch(true)
-            return FastIntentResult.Handled("Torch on kar di.", SituationMood.SUCCESS)
+            return FastIntentResult.Handled("Torch ऑन कर दी।", SituationMood.SUCCESS)
         }
         if (lower.containsAny("torch off", "torch band", "flashlight off", "light band")) {
             setTorch(false)
-            return FastIntentResult.Handled("Torch band kar di.", SituationMood.SUCCESS)
+            return FastIntentResult.Handled("Torch बंद कर दी।", SituationMood.SUCCESS)
         }
         if (lower.containsAny("brightness badhao", "brightness zyada", "screen bright", "brightness up")) {
             val (ok, msg) = deviceTools.adjustScreenBrightness(true)
@@ -204,83 +204,83 @@ class FastIntentRouter(
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         if (am != null && lower.containsAny("volume badhao", "awaaz badhao", "volume up")) {
             am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
-            return FastIntentResult.Handled("Awaaz thodi badha di.", SituationMood.COOL)
+            return FastIntentResult.Handled("आवाज़ थोड़ी बढ़ा दी।", SituationMood.COOL)
         }
         if (am != null && lower.containsAny("volume kam", "awaaz kam", "volume down")) {
             am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
-            return FastIntentResult.Handled("Awaaz kam kar di.", SituationMood.COOL)
+            return FastIntentResult.Handled("आवाज़ कम कर दी।", SituationMood.COOL)
         }
         if (am != null && lower.containsAny("next song", "agla gaana", "next track")) {
             sendMediaKey(am, KeyEvent.KEYCODE_MEDIA_NEXT)
-            return FastIntentResult.Handled("Agla gaana laga diya.", SituationMood.MUSIC)
+            return FastIntentResult.Handled("अगला गाना लगा दिया।", SituationMood.MUSIC)
         }
         if (am != null && lower.containsAny("pause music", "gaana roko", "music band", "play music", "gaana chalao")) {
             sendMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
-            return FastIntentResult.Handled("Music toggle kar diya.", SituationMood.MUSIC)
+            return FastIntentResult.Handled("Music toggle कर दिया।", SituationMood.MUSIC)
         }
 
         // 9. Floating Overlay & Orb Appearance voice adjustments
         if (lower.containsAny("floating orb on", "overlay on", "floating orb chalao")) {
             configStore.updateConfig { it.copy(overlay = it.overlay.copy(enabled = true)) }
             OrbStateBus.updateOverlaySettings { it.copy(enabled = true) }
-            return FastIntentResult.Handled("Floating orb on kar diya, ab ye har app ke upar dikhega aur touch pass through rahega.", SituationMood.COOL)
+            return FastIntentResult.Handled("Floating orb ऑन कर दिया, अब ये हर app के ऊपर दिखेगा।", SituationMood.COOL)
         }
         if (lower.containsAny("floating orb off", "overlay off", "floating orb band")) {
             configStore.updateConfig { it.copy(overlay = it.overlay.copy(enabled = false)) }
             OrbStateBus.updateOverlaySettings { it.copy(enabled = false) }
-            return FastIntentResult.Handled("Floating orb band kar diya.", SituationMood.STEALTH)
+            return FastIntentResult.Handled("Floating orb बंद कर दिया।", SituationMood.STEALTH)
         }
         if (lower.contains("orb") && lower.containsAny("blue", "neela")) {
             configStore.updateConfig { it.copy(orbHueDegrees = 190f, overlay = it.overlay.copy(hueDegrees = 190f)) }
             OrbStateBus.setHue(190f)
-            return FastIntentResult.Handled("Orb ka rang blue kar diya.", SituationMood.DESIGN)
+            return FastIntentResult.Handled("Orb का रंग blue कर दिया।", SituationMood.DESIGN)
         }
         if (lower.contains("orb") && lower.containsAny("green", "hara")) {
             configStore.updateConfig { it.copy(orbHueDegrees = 100f, overlay = it.overlay.copy(hueDegrees = 100f)) }
             OrbStateBus.setHue(100f)
-            return FastIntentResult.Handled("Orb ka rang green kar diya.", SituationMood.DESIGN)
+            return FastIntentResult.Handled("Orb का रंग green कर दिया।", SituationMood.DESIGN)
         }
         if (lower.contains("orb") && lower.containsAny("white", "silver", "monochrome", "orange", "default", "reset color")) {
             configStore.updateConfig { it.copy(orbHueDegrees = 0f, overlay = it.overlay.copy(hueDegrees = 0f)) }
             OrbStateBus.setHue(0f)
-            return FastIntentResult.Handled("Orb wapas monochrome white look may aa gaya.", SituationMood.DESIGN)
+            return FastIntentResult.Handled("Orb वापस monochrome white look में आ गया।", SituationMood.DESIGN)
         }
         if (lower.containsAny("orb bada", "overlay bada", "orb size badhao")) {
             val nextSize = (OrbStateBus.overlaySettings.value.sizeDp + 24f).coerceAtMost(180f)
             configStore.updateConfig { it.copy(overlay = it.overlay.copy(sizeDp = nextSize)) }
             OrbStateBus.updateOverlaySettings { it.copy(sizeDp = nextSize) }
-            return FastIntentResult.Handled("Floating orb thoda bada kar diya.", SituationMood.DESIGN)
+            return FastIntentResult.Handled("Floating orb थोड़ा बड़ा कर दिया।", SituationMood.DESIGN)
         }
         if (lower.containsAny("orb chhota", "overlay chhota", "orb size kam")) {
             val nextSize = (OrbStateBus.overlaySettings.value.sizeDp - 24f).coerceAtLeast(48f)
             configStore.updateConfig { it.copy(overlay = it.overlay.copy(sizeDp = nextSize)) }
             OrbStateBus.updateOverlaySettings { it.copy(sizeDp = nextSize) }
-            return FastIntentResult.Handled("Floating orb chhota kar diya.", SituationMood.DESIGN)
+            return FastIntentResult.Handled("Floating orb छोटा कर दिया।", SituationMood.DESIGN)
         }
         if (lower.containsAny("orb left", "overlay left")) {
             configStore.updateConfig { it.copy(overlay = it.overlay.copy(positionPreset = "TOP_LEFT")) }
             OrbStateBus.updateOverlaySettings { it.copy(positionPreset = "TOP_LEFT") }
-            return FastIntentResult.Handled("Orb ko upar left side shift kar diya.", SituationMood.DESIGN)
+            return FastIntentResult.Handled("Orb को ऊपर left side shift कर दिया।", SituationMood.DESIGN)
         }
         if (lower.containsAny("orb right", "overlay right")) {
             configStore.updateConfig { it.copy(overlay = it.overlay.copy(positionPreset = "TOP_RIGHT")) }
             OrbStateBus.updateOverlaySettings { it.copy(positionPreset = "TOP_RIGHT") }
-            return FastIntentResult.Handled("Orb ko upar right side shift kar diya.", SituationMood.DESIGN)
+            return FastIntentResult.Handled("Orb को ऊपर right side shift कर दिया।", SituationMood.DESIGN)
         }
         if (lower.containsAny("orb halka", "overlay transparent", "opacity kam")) {
             configStore.updateConfig { it.copy(overlay = it.overlay.copy(opacity = 0.55f)) }
             OrbStateBus.updateOverlaySettings { it.copy(opacity = 0.55f) }
-            return FastIntentResult.Handled("Floating orb ko halka transparent kar diya.", SituationMood.DESIGN)
+            return FastIntentResult.Handled("Floating orb को हल्का transparent कर दिया।", SituationMood.DESIGN)
         }
 
         // 10. Global navigation
         if (lower == "back" || lower == "back jao" || lower == "peeche jao") {
             JarvisAccess.instance?.globalActionByName("BACK")
-            return FastIntentResult.Handled("Peeche aa gaye.", SituationMood.PHONE_AGENT)
+            return FastIntentResult.Handled("पीछे आ गये।", SituationMood.PHONE_AGENT)
         }
         if (lower == "home" || lower == "home screen" || lower == "home jao") {
             JarvisAccess.instance?.globalActionByName("HOME")
-            return FastIntentResult.Handled("Home screen par aa gaye.", SituationMood.PHONE_AGENT)
+            return FastIntentResult.Handled("Home screen पर आ गये।", SituationMood.PHONE_AGENT)
         }
 
         // 11. Direct Open App ("WhatsApp kholo", "YouTube kholo", "open Instagram")
@@ -290,16 +290,16 @@ class FastIntentRouter(
             if (appName.isNotBlank()) {
                 val ok = JarvisAccess.instance?.launchAppWithFallback(appName) ?: launchPackageByName(appName)
                 return if (ok) {
-                    FastIntentResult.Handled("$appName khol diya.", SituationMood.OPEN_APP)
+                    FastIntentResult.Handled("$appName खोल दिया।", SituationMood.OPEN_APP)
                 } else {
-                    FastIntentResult.Handled("$appName app phone may nahi mila.", SituationMood.CAUTION)
+                    FastIntentResult.Handled("$appName app phone में नहीं मिला।", SituationMood.CAUTION)
                 }
             }
         }
 
         // 12. Quick Greetings (English + Hinglish + Hindi Devanagari STT)
         if (isQuickGreeting(text)) {
-            return FastIntentResult.Handled("Arre badhiya yaar! Batao aaj kya karna hai?", SituationMood.HAPPY)
+            return FastIntentResult.Handled("अरे बढ़िया यार! बताओ आज क्या करना है?", SituationMood.HAPPY)
         }
 
         return FastIntentResult.NotMatched

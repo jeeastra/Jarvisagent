@@ -141,12 +141,27 @@ class JarvisCoreUnitTest {
     @Test
     fun ttsPronunciation_normalizesHinglishAndUnitsCleanly() {
         val normalized = com.example.voice.VoiceOutputManager.normalizeForPronunciation(
-            "SAIM battery 85% aur temp 38°C hai, mne kr diya hoon"
+            "SAIM battery 85% aur temp 38°C hai, mne kr diya hoon, 5:30 PM baje"
         )
-        assertTrue(normalized.contains("Saim"))
+        assertTrue(normalized.contains("सैम"))
         assertTrue(normalized.contains("85 percent"))
         assertTrue(normalized.contains("38 degree celsius"))
-        assertTrue(normalized.contains("maine kar diya hu"))
+        assertTrue(normalized.contains("मैंने कर दिया हूँ"))
+        assertTrue(normalized.contains("5 बजकर 30 मिनट P M"))
+
+        val pureEnglish = com.example.voice.VoiceOutputManager.normalizeForPronunciation(
+            "Tell me the main date in May at 5:30 PM",
+            isEnglishOnly = false
+        )
+        assertEquals("Tell me the main date in May at 5 बजकर 30 मिनट P M", pureEnglish)
+
+        val englishMode = com.example.voice.VoiceOutputManager.normalizeForPronunciation(
+            "SAIM OTP is 4201 at 5:30 PM",
+            isEnglishOnly = true
+        )
+        assertTrue(englishMode.contains("Sam"))
+        assertTrue(englishMode.contains("O T P"))
+        assertTrue(englishMode.contains("5 30 P M"))
     }
 
     @Test
