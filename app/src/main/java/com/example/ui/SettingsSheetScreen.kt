@@ -67,6 +67,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.accessibility.JarvisAccess
 import com.example.ai.ModelDiscoveryReport
 import com.example.data.ActivityLogEntity
@@ -310,6 +311,35 @@ fun SettingsScreen(
                             }
                         ) {
                             Text("SAVE")
+                        }
+                    }
+
+                    val loadedVoices by viewModel.elevenVoices.collectAsStateWithLifecycle()
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.updateSecrets { it.copy(elevenLabsApiKey = elevenKey.trim()) }
+                            viewModel.loadElevenLabsVoices(elevenKey)
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("load_eleven_voices_button")
+                    ) {
+                        Text("LOAD MY VOICES FROM ELEVENLABS")
+                    }
+                    if (loadedVoices.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            loadedVoices.forEach { (id, label) ->
+                                FilterChip(
+                                    selected = voiceId.trim() == id,
+                                    onClick = {
+                                        voiceId = id
+                                        viewModel.updateSecrets { it.copy(elevenLabsApiKey = elevenKey.trim()) }
+                                        viewModel.testElevenLabsVoice(id, elevenKey)
+                                    },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
                         }
                     }
 

@@ -81,7 +81,7 @@ class YouTubeManager(
                     val firstLine = reader.readLine().orEmpty()
                     val codeMatch = Regex("[?&]code=([^&\\s]+)").find(firstLine)?.groupValues?.get(1).orEmpty()
                     val html = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n" +
-                        "<html><body style='background:#05060A;color:#FF8C1A;font-family:monospace;padding:32px'><h2>Jarvis YouTube Connected!</h2><p>Ab aap wapas Jarvis app me ja sakte ho.</p></body></html>"
+                        "<html><body style='background:#000000;color:#FFFFFF;font-family:monospace;padding:32px'><h2>SAIM YouTube Connected!</h2><p>Ab aap wapas SAIM app me ja sakte ho.</p></body></html>"
                     sock.getOutputStream().write(html.toByteArray())
                     sock.getOutputStream().flush()
                     java.net.URLDecoder.decode(codeMatch, "UTF-8")

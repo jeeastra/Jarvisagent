@@ -100,7 +100,12 @@ class VoiceOutputManager(
     }
 
     fun setActiveVoiceIdImmediate(voiceId: String) {
-        activeVoiceIdOverride = voiceId.replace(Regex("\\s+"), "").trim()
+        activeVoiceIdOverride = cleanVoiceId(voiceId)
+        lastWarningShown = false
+    }
+
+    fun resetWarningState() {
+        lastWarningShown = false
     }
 
     fun enqueueSentence(text: String) {
@@ -109,8 +114,8 @@ class VoiceOutputManager(
 
         val cfg = latestConfig
         val secrets = configStore.getSecrets()
-        val voiceId = (activeVoiceIdOverride ?: cfg.elevenLabsVoiceId).replace(Regex("\\s+"), "").trim()
-        val apiKey = secrets.elevenLabsApiKey
+        val voiceId = cleanVoiceId(activeVoiceIdOverride?.takeIf { it.isNotBlank() } ?: cfg.elevenLabsVoiceId)
+        val apiKey = cleanSecret(secrets.elevenLabsApiKey)
 
         // Start ElevenLabs fetch IMMEDIATELY in parallel while previous sentence plays
         val audioFileDeferred = if (voiceId.isNotBlank() && apiKey.isNotBlank()) {
@@ -171,21 +176,32 @@ class VoiceOutputManager(
     }
 
     private fun cleanSecret(raw: String): String =
-        raw.replace(Regex("[\\s\"']"), "")
-            .removePrefix("Bearer")
+        raw.replace(Regex("[\\u200B-\\u200D\\uFEFF\\s\"'`]"), "")
+            .replace(Regex("^(?i)bearer:?"), "")
+            .replace(Regex("^(?i)xi-api-key:?"), "")
             .trim()
+
+    private fun cleanVoiceId(raw: String): String {
+        val trimmed = raw.replace(Regex("[\\u200B-\\u200D\\uFEFF\\s\"'`]"), "").trim()
+        // If user pasted a URL or query containing voiceId=, extract the trailing ID
+        val queryMatch = Regex("(?i)voiceId=([A-Za-z0-9]{10,40})").find(trimmed)
+        if (queryMatch != null) return queryMatch.groupValues[1]
+        return trimmed.substringAfterLast('/').substringBefore('?')
+    }
 
     suspend fun testElevenLabsVoice(voiceId: String, apiKey: String): VoiceTestResult = withContext(Dispatchers.IO) {
         val cleanKey = cleanSecret(apiKey)
-        val cleanVoice = voiceId.replace(Regex("\\s+"), "").trim()
+        val cleanVoice = cleanVoiceId(voiceId)
         if (cleanKey.isBlank()) {
             return@withContext VoiceTestResult(false, "ElevenLabs API key khaali hai.")
         }
         if (cleanVoice.isBlank()) {
             return@withContext VoiceTestResult(false, "Voice ID paste karo.")
         }
+        lastWarningShown = false
         activeVoiceIdOverride = cleanVoice
-        val (file, error) = fetchElevenLabsAudio("हाँ यार, आवाज़ बिल्कुल तैयार है।", cleanVoice, cleanKey)
+        // Use natural Latin text so English/global ElevenLabs voices keep their authentic timbre
+        val (file, error) = fetchElevenLabsAudio("Hello! Haan yaar, meri voice bilkul ready hai.", cleanVoice, cleanKey)
         if (file != null) {
             lastWarningShown = false
             playMp3File(file)
@@ -196,31 +212,70 @@ class VoiceOutputManager(
         }
     }
 
+    suspend fun fetchAvailableVoices(apiKey: String): Result<List<Pair<String, String>>> = withContext(Dispatchers.IO) {
+        val cleanKey = cleanSecret(apiKey)
+        if (cleanKey.isBlank()) return@withContext Result.failure(IllegalStateException("Pehle ElevenLabs API Key daalo."))
+        return@withContext try {
+            val req = Request.Builder()
+                .url("https://api.elevenlabs.io/v1/voices")
+                .header("xi-api-key", cleanKey)
+                .header("Accept", "application/json")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(IllegalStateException(mapElevenLabsError(resp.code, raw)))
+                }
+                val arr = JSONObject(raw).optJSONArray("voices")
+                val list = mutableListOf<Pair<String, String>>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val id = obj.optString("voice_id").trim()
+                        val name = obj.optString("name").trim()
+                        val cat = obj.optString("category").trim()
+                        if (id.isNotBlank()) {
+                            list.add(id to if (cat.isNotBlank()) "$name ($cat)" else name)
+                        }
+                    }
+                }
+                if (list.isEmpty()) {
+                    Result.failure(IllegalStateException("Account me koi voice nahi mili."))
+                } else {
+                    Result.success(list)
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     private fun fetchElevenLabsAudio(text: String, voiceId: String, apiKey: String): Pair<File?, String?> {
         val cleanKey = cleanSecret(apiKey)
-        val cleanVoice = voiceId.replace(Regex("\\s+"), "").trim()
+        val cleanVoice = cleanVoiceId(voiceId)
         if (cleanKey.isBlank() || cleanVoice.isBlank()) {
             return null to "API Key ya Voice ID khaali hai"
         }
-        // Use eleven_multilingual_v2 first WITHOUT overriding ElevenLabs' own native voice_settings
-        // so female/crisp/custom voices retain their exact ElevenLabs character instead of sounding artificially heavy/bold.
+        // Try eleven_multilingual_v2 without forced voice_settings or language_code so native ElevenLabs voice timbre stays intact
         val firstAttempt = callTtsEndpoint(
             text = text,
             voiceId = cleanVoice,
             apiKey = cleanKey,
             modelId = "eleven_multilingual_v2",
-            includeLanguageCode = false
+            outputFormat = "mp3_44100_128"
         )
         if (firstAttempt.first != null) return firstAttempt
 
         val errLower = firstAttempt.second.orEmpty().lowercase()
-        if ("400" in errLower || "422" in errLower || "model" in errLower) {
+        // Fallback to eleven_flash_v2_5 or standard bitrate if plan/voice requires it
+        if ("400" in errLower || "403" in errLower || "422" in errLower || "model" in errLower || "format" in errLower) {
             val fallbackAttempt = callTtsEndpoint(
                 text = text,
                 voiceId = cleanVoice,
                 apiKey = cleanKey,
                 modelId = "eleven_flash_v2_5",
-                includeLanguageCode = true
+                outputFormat = "mp3_22050_32"
             )
             if (fallbackAttempt.first != null) return fallbackAttempt
         }
@@ -232,19 +287,14 @@ class VoiceOutputManager(
         voiceId: String,
         apiKey: String,
         modelId: String,
-        includeLanguageCode: Boolean
+        outputFormat: String
     ): Pair<File?, String?> {
         return try {
-            // High-fidelity 44.1kHz MP3 preserves bright/female harmonics without bassy 22kHz compression
-            val url = "https://api.elevenlabs.io/v1/text-to-speech/$voiceId?output_format=mp3_44100_128"
+            val url = "https://api.elevenlabs.io/v1/text-to-speech/$voiceId?output_format=$outputFormat"
             val bodyJson = JSONObject().apply {
                 put("text", text)
                 put("model_id", modelId)
-                if (includeLanguageCode) {
-                    put("language_code", "hi")
-                }
-                // Deliberately omit forced voice_settings (use_speaker_boost/style) so ElevenLabs
-                // uses the exact voice profile configured for this Voice ID.
+                // Deliberately omit voice_settings & language_code so ElevenLabs preserves the exact Voice ID sound
             }
             val req = Request.Builder()
                 .url(url)
@@ -261,7 +311,7 @@ class VoiceOutputManager(
                     return null to reason
                 }
                 val bytes = resp.body?.bytes() ?: return null to "Empty audio returned"
-                val out = File.createTempFile("jarvis_tts_", ".mp3", context.cacheDir)
+                val out = File.createTempFile("saim_tts_", ".mp3", context.cacheDir)
                 out.writeBytes(bytes)
                 out to null
             }
@@ -281,15 +331,15 @@ class VoiceOutputManager(
 
         return when {
             "missing_permissions" in combined ->
-                "API key me 'Text to Speech' permission ON nahi hai — ElevenLabs me key edit karke TTS enable karo."
+                "API key me 'Text to Speech' permission ON nahi hai — ElevenLabs dashboard me key edit karke TTS enable karo."
             "detected_unusual_activity" in combined || "unusual_activity" in combined ->
                 "ElevenLabs ne is network/VPN IP par free-tier block lagaya hai (unusual activity). VPN off/change karo ya Android voice use karo."
-            "invalid_api_key" in combined ->
-                "ElevenLabs API key galat hai (invalid_api_key)."
+            "invalid_api_key" in combined || code == 401 ->
+                "ElevenLabs API key invalid/unauthorized hai — key dobara check karke paste karo (no extra spaces)."
             "voice_not_found" in combined ->
-                "Ye Voice ID tumhare account me nahi mili — 'My Voices' me add karke sahi ID paste karo."
+                "Ye Voice ID account me nahi mili — 'LOAD MY VOICES' dabake account ki voice select karo."
             "paid_plan_required" in combined || "voice_library" in combined ->
-                "Free plan me Voice Library voices API se nahi chalti — default ya apni cloned voice ID use karo."
+                "Free plan me Voice Library voices API se nahi chalti — 'LOAD MY VOICES' se account voice chuno."
             "quota_exceeded" in combined || "character_limit" in combined || code == 429 ->
                 "ElevenLabs character quota khatam ho gaya hai."
             else -> "HTTP $code${if (status.isNotBlank()) " ($status)" else ""}: ${message.take(150)}"

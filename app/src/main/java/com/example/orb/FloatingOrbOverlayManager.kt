@@ -214,25 +214,24 @@ private class JarvisFloatingOrbView(context: Context) : View(context) {
     private var flipAlt = false
     private var running = true
 
-    private val particlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
+        strokeCap = Paint.Cap.BUTT
+    }
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
     }
     private val backingPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val emojiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
     }
 
     private val arcRect = RectF()
-    private val ptsX = FloatArray(OrbGeometry.fibonacciPoints.size)
-    private val ptsY = FloatArray(OrbGeometry.fibonacciPoints.size)
-    private val ptsDepth = FloatArray(OrbGeometry.fibonacciPoints.size)
+    private val barRect = RectF()
+    private val deltaPath = android.graphics.Path()
 
     private var cachedWidth = -1
     private var cachedHeight = -1
-    private var cachedAccent = 0
 
     fun updateState(newSettings: OverlaySettings, newSnapshot: OrbSnapshot) {
         settings = newSettings
@@ -265,133 +264,155 @@ private class JarvisFloatingOrbView(context: Context) : View(context) {
 
         val audioLevel = OrbStateBus.latestAudioLevel
         val speedMul = settings.pulseSpeed * when (snapshot.runState) {
-            JarvisRunState.IDLE -> 0.7f
-            JarvisRunState.THINKING -> 2.1f
-            JarvisRunState.SPEAKING -> 1.6f + audioLevel
-            JarvisRunState.TRAINING -> 1.8f
-            JarvisRunState.EXECUTING -> 1.9f
-            else -> 1.1f
+            JarvisRunState.IDLE -> 0.65f
+            JarvisRunState.THINKING -> 2.3f
+            JarvisRunState.SPEAKING -> 1.65f + audioLevel * 1.1f
+            JarvisRunState.TRAINING -> 1.85f
+            JarvisRunState.EXECUTING -> 2.0f
+            else -> 1.15f
         }
         val t = elapsedSec * speedMul
-        val breathe = 1f + 0.05f * sin(t * 2.4f) + audioLevel * 0.1f
-        val r = minDim * 0.34f * breathe
+        val breathe = 1f + 0.025f * sin(t * 2.0f) + audioLevel * 0.06f
+        val r = minDim * 0.35f * breathe
 
-        val accentInt = shiftHueArgb(
-            if (snapshot.runState == JarvisRunState.ERROR) Color.rgb(255, 77, 77)
-            else Color.rgb(255, 140, 26),
-            settings.hueDegrees
-        )
-        val warmInt = shiftHueArgb(Color.rgb(255, 185, 85), settings.hueDegrees)
+        val hudWhite = if (snapshot.runState == JarvisRunState.ERROR) {
+            Color.rgb(255, 82, 82)
+        } else {
+            shiftHueArgb(Color.WHITE, settings.hueDegrees)
+        }
+        val hudSilver = if (snapshot.runState == JarvisRunState.ERROR) {
+            Color.rgb(184, 92, 92)
+        } else {
+            shiftHueArgb(Color.rgb(168, 176, 188), settings.hueDegrees)
+        }
 
-        // Rebuild shaders ONLY when view dimensions or accent color change
-        if (cachedWidth != width || cachedHeight != height || cachedAccent != accentInt) {
+        if (cachedWidth != width || cachedHeight != height) {
             cachedWidth = width
             cachedHeight = height
-            cachedAccent = accentInt
-            val baseR = minDim * 0.35f
+            val baseR = minDim * 0.36f
             backingPaint.shader = RadialGradient(
                 cx, cy, baseR * 1.38f,
                 intArrayOf(
-                    Color.argb(180, 5, 6, 10),
-                    Color.argb(115, 5, 6, 10),
+                    Color.argb(230, 0, 0, 0),
+                    Color.argb(185, 0, 0, 0),
                     Color.TRANSPARENT
                 ),
-                floatArrayOf(0.35f, 0.72f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            corePaint.shader = RadialGradient(
-                cx, cy, baseR * 0.45f,
-                intArrayOf(Color.WHITE, withAlpha(warmInt, 225), withAlpha(accentInt, 125), Color.TRANSPARENT),
-                floatArrayOf(0f, 0.3f, 0.65f, 1f),
+                floatArrayOf(0.55f, 0.82f, 1f),
                 Shader.TileMode.CLAMP
             )
         }
 
-        // Subtle dark backing disc so floating orb + emoji stays legible on white apps
-        canvas.drawCircle(cx, cy, r * 1.35f, backingPaint)
+        // Pure black backing disc so crisp white HUD stays sharp over white/light apps
+        canvas.drawCircle(cx, cy, r * 1.36f, backingPaint)
 
-        // Radial rays (18 crisp rays)
-        linePaint.strokeWidth = (minDim * 0.012f).coerceAtLeast(1.4f)
-        linePaint.color = withAlpha(accentInt, 150)
-        for (i in 0 until 18) {
-            val a = (i / 18f) * (2f * PI.toFloat()) + t * 0.25f
+        val thinStroke = (minDim * 0.008f).coerceAtLeast(1.1f)
+
+        // 1. Outer perimeter telemetry ring & ticks
+        val outerR = r * 1.24f
+        strokePaint.strokeWidth = thinStroke
+        strokePaint.color = withAlpha(hudSilver, 115)
+        canvas.drawCircle(cx, cy, outerR, strokePaint)
+
+        val tickRot = t * 0.14f
+        for (i in 0 until 24) {
+            val a = (i / 24f) * (2f * PI.toFloat()) + tickRot
+            val isMajor = i % 6 == 0
+            val inR = outerR * (if (isMajor) 0.93f else 0.96f)
             val cosA = cos(a)
             val sinA = sin(a)
-            val len = r * (0.68f + 0.30f * (0.5f + 0.5f * sin(t * 2.8f + i * 1.1f)))
-            canvas.drawLine(
-                cx + cosA * r * 0.3f,
-                cy + sinA * r * 0.3f,
-                cx + cosA * len,
-                cy + sinA * len,
-                linePaint
-            )
+            strokePaint.strokeWidth = if (isMajor) thinStroke * 1.4f else thinStroke * 0.85f
+            strokePaint.color = withAlpha(hudWhite, if (isMajor) 215 else 110)
+            canvas.drawLine(cx + cosA * inR, cy + sinA * inR, cx + cosA * outerR, cy + sinA * outerR, strokePaint)
         }
 
-        // Wireframe icosphere (42 points, zero allocations)
-        val rotY = t * 0.6f
-        val rotX = t * 0.34f
-        val cosY = cos(rotY)
-        val sinY = sin(rotY)
-        val cosX = cos(rotX)
-        val sinX = sin(rotX)
-        val sphereR = r * 0.65f
-        val fibPts = OrbGeometry.fibonacciPoints
-        for (i in fibPts.indices) {
-            val p = fibPts[i]
-            val x1 = p.x * cosY - p.z * sinY
-            val z1 = p.x * sinY + p.z * cosY
-            val y2 = p.y * cosX - z1 * sinX
-            val z2 = p.y * sinX + z1 * cosX
-            ptsX[i] = cx + x1 * sphereR
-            ptsY[i] = cy + y2 * sphereR
-            ptsDepth[i] = ((z2 + 1.5f) / 2.5f).coerceIn(0.2f, 1f)
-        }
-        linePaint.strokeWidth = (minDim * 0.008f).coerceAtLeast(1f)
-        for ((ia, ib) in OrbGeometry.edges) {
-            linePaint.color = withAlpha(warmInt, (60 + ((ptsDepth[ia] + ptsDepth[ib]) * 65)).toInt().coerceIn(40, 210))
-            canvas.drawLine(ptsX[ia], ptsY[ia], ptsX[ib], ptsY[ib], linePaint)
+        // 2. Segmented radial power block arc (12 blocks)
+        val blockCount = 12
+        val blockRingR = r * 1.02f
+        val blockThick = (minDim * 0.042f).coerceAtLeast(3f)
+        val blockStartBase = -140f + t * 18f
+        val blockSweepDeg = (124f / blockCount) * 0.62f
+        arcRect.set(cx - blockRingR, cy - blockRingR, cx + blockRingR, cy + blockRingR)
+        for (i in 0 until blockCount) {
+            val deg = blockStartBase + i * (124f / blockCount)
+            val wave = 0.55f + 0.45f * sin(t * 3.8f + i * 0.65f)
+            val alpha = (145 + (105 * wave)).toInt().coerceIn(90, 250)
+            strokePaint.strokeWidth = blockThick * (0.75f + 0.28f * wave)
+            strokePaint.color = withAlpha(hudWhite, alpha)
+            canvas.drawArc(arcRect, deg, blockSweepDeg, false, strokePaint)
         }
 
-        // 3 Rotating outer arcs
-        for (arcIdx in 0 until 3) {
-            val arcR = r * (0.80f + arcIdx * 0.14f)
-            val dir = if (arcIdx % 2 == 0) 1f else -1f
-            val startDeg = ((t * (35f + arcIdx * 16f) * dir) + arcIdx * 105f) % 360f
-            linePaint.strokeWidth = (minDim * (0.024f - arcIdx * 0.004f)).coerceAtLeast(2f)
-            linePaint.color = withAlpha(accentInt, 195 - arcIdx * 35)
-            arcRect.set(cx - arcR, cy - arcR, cx + arcR, cy + arcR)
-            canvas.drawArc(arcRect, startDeg, 95f, false, linePaint)
-        }
+        // 3. Counter-rotating solid tactical arcs
+        val midArcR = r * 0.84f
+        arcRect.set(cx - midArcR, cy - midArcR, cx + midArcR, cy + midArcR)
+        val rotDeg = (t * 24f) % 360f
+        strokePaint.strokeWidth = (minDim * 0.032f).coerceAtLeast(2.2f)
+        strokePaint.color = withAlpha(hudWhite, 235)
+        canvas.drawArc(arcRect, 35f + rotDeg, 84f, false, strokePaint)
+        strokePaint.strokeWidth = (minDim * 0.022f).coerceAtLeast(1.6f)
+        strokePaint.color = withAlpha(hudSilver, 185)
+        canvas.drawArc(arcRect, 155f + rotDeg, 48f, false, strokePaint)
 
-        // Orbiting spark particles (~36 fast particles)
-        val dotRadius = (minDim * 0.013f).coerceAtLeast(1.4f)
-        for (idx in OrbGeometry.particles.indices step 3) {
-            val pt = OrbGeometry.particles[idx]
-            val a = pt.angle + t * pt.speed
-            val orbitR = r * pt.radiusMul
-            val px = cx + cos(a) * orbitR
-            val py = cy + sin(a) * orbitR * cos(pt.tilt)
-            particlePaint.color = withAlpha(warmInt, (pt.alpha * 220).toInt().coerceIn(50, 230))
-            canvas.drawCircle(px, py, dotRadius, particlePaint)
-        }
+        // Inner counter-rotating band
+        val innerBandR = r * 0.62f
+        arcRect.set(cx - innerBandR, cy - innerBandR, cx + innerBandR, cy + innerBandR)
+        strokePaint.strokeWidth = (minDim * 0.036f).coerceAtLeast(2.5f)
+        strokePaint.color = withAlpha(hudWhite, 220)
+        canvas.drawArc(arcRect, 105f - t * 30f, 110f, false, strokePaint)
 
-        // Solar core glow
-        canvas.drawCircle(cx, cy, r * 0.45f, corePaint)
+        // 4. Orbiting Delta Triangle Satellite Node
+        val podOrbitR = r * 0.86f
+        val podAngle = 0.15f + sin(t * 0.45f) * 0.35f + if (snapshot.runState == JarvisRunState.THINKING) t * 0.8f else 0f
+        val podCx = cx + cos(podAngle) * podOrbitR
+        val podCy = cy + sin(podAngle) * podOrbitR
+        val podR = r * 0.18f
 
-        // Centered situation-aware expression / action emoji
-        if (settings.showEmoji) {
-            val emoji = snapshot.customEmojiOverride ?: if (flipAlt && snapshot.situation.secondaryEmoji != null) {
+        fillPaint.color = Color.BLACK
+        canvas.drawCircle(podCx, podCy, podR * 1.12f, fillPaint)
+        strokePaint.strokeWidth = thinStroke * 1.3f
+        strokePaint.color = withAlpha(hudWhite, 235)
+        canvas.drawCircle(podCx, podCy, podR, strokePaint)
+
+        val triR = podR * 0.48f
+        deltaPath.reset()
+        deltaPath.moveTo(podCx, podCy - triR)
+        deltaPath.lineTo(podCx + triR * 0.88f, podCy + triR * 0.62f)
+        deltaPath.lineTo(podCx - triR * 0.88f, podCy + triR * 0.62f)
+        deltaPath.close()
+        fillPaint.color = withAlpha(hudWhite, 245)
+        canvas.drawPath(deltaPath, fillPaint)
+
+        // 5. Central Core Aperture + Twin Vertical Bars ("||")
+        val coreR = r * 0.38f
+        fillPaint.color = Color.BLACK
+        canvas.drawCircle(cx, cy, coreR, fillPaint)
+        strokePaint.strokeWidth = (minDim * 0.018f).coerceAtLeast(1.8f)
+        strokePaint.color = withAlpha(hudWhite, 245)
+        canvas.drawCircle(cx, cy, coreR, strokePaint)
+
+        val emoji = if (settings.showEmoji) {
+            snapshot.customEmojiOverride ?: if (flipAlt && snapshot.situation.secondaryEmoji != null) {
                 snapshot.situation.secondaryEmoji!!
             } else {
                 snapshot.situation.primaryEmoji
             }
-            if (emoji.isNotBlank()) {
-                val pulse = 1f + 0.07f * sin(elapsedSec * 4.5f)
-                emojiPaint.textSize = r * 0.68f * settings.emojiScale * pulse
-                val fm = emojiPaint.fontMetrics
-                val textY = cy - (fm.ascent + fm.descent) / 2f
-                canvas.drawText(emoji, cx, textY, emojiPaint)
-            }
+        } else ""
+
+        val barW = (coreR * 0.17f).coerceAtLeast(2f)
+        val barSpacing = coreR * 0.24f
+        val barH = coreR * (if (emoji.isBlank()) 0.72f else 0.54f) * (1f + audioLevel * 0.3f)
+        fillPaint.color = withAlpha(hudWhite, if (emoji.isBlank()) 245 else 64)
+        barRect.set(cx - barSpacing - barW * 0.5f, cy - barH * 0.5f, cx - barSpacing + barW * 0.5f, cy + barH * 0.5f)
+        canvas.drawRoundRect(barRect, barW * 0.45f, barW * 0.45f, fillPaint)
+        barRect.set(cx + barSpacing - barW * 0.5f, cy - barH * 0.5f, cx + barSpacing + barW * 0.5f, cy + barH * 0.5f)
+        canvas.drawRoundRect(barRect, barW * 0.45f, barW * 0.45f, fillPaint)
+
+        // 6. Centered situation-aware expression / action emoji
+        if (emoji.isNotBlank()) {
+            val pulse = 1f + 0.07f * sin(elapsedSec * 4.5f)
+            emojiPaint.textSize = r * 0.58f * settings.emojiScale * pulse
+            val fm = emojiPaint.fontMetrics
+            val textY = cy - (fm.ascent + fm.descent) / 2f
+            canvas.drawText(emoji, cx, textY, emojiPaint)
         }
 
         postInvalidateDelayed(33L)
@@ -402,9 +423,8 @@ private class JarvisFloatingOrbView(context: Context) : View(context) {
 
     private fun shiftHueArgb(color: Int, hueShift: Float): Int {
         if (kotlin.math.abs(hueShift) < 0.5f) return color
-        val hsv = FloatArray(3)
-        Color.colorToHSV(color, hsv)
-        hsv[0] = ((hsv[0] + hueShift) % 360f + 360f) % 360f
+        val hsv = floatArrayOf(0f, 0.85f, 1f)
+        hsv[0] = ((28f + hueShift) % 360f + 360f) % 360f
         return Color.HSVToColor(Color.alpha(color), hsv)
     }
 }

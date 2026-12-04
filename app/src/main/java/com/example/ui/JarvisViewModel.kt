@@ -155,6 +155,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val _voiceTestResult = MutableStateFlow<VoiceTestResult?>(null)
     val voiceTestResult: StateFlow<VoiceTestResult?> = _voiceTestResult.asStateFlow()
 
+    private val _elevenVoices = MutableStateFlow<List<Pair<String, String>>>(emptyList())
+    val elevenVoices: StateFlow<List<Pair<String, String>>> = _elevenVoices.asStateFlow()
+
     private val _pendingConfirmation = MutableStateFlow<PendingRiskConfirmation?>(null)
     val pendingConfirmation: StateFlow<PendingRiskConfirmation?> = _pendingConfirmation.asStateFlow()
 
@@ -828,12 +831,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun saveSecrets(updated: JarvisSecrets) {
         configStore.saveSecrets(updated)
         _secrets.value = updated
+        voiceOut.resetWarningState()
     }
 
     fun updateSecrets(transform: (JarvisSecrets) -> JarvisSecrets) {
         val next = transform(configStore.getSecrets())
         configStore.saveSecrets(next)
         _secrets.value = next
+        voiceOut.resetWarningState()
     }
 
     private fun applyVoiceLimits(cmd: FastIntentResult.SetLimitsVoice) {
@@ -885,6 +890,21 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     elevenLabsVoiceOk = result.ok
                 )
             }
+        }
+    }
+
+    fun loadElevenLabsVoices(apiKey: String) {
+        viewModelScope.launch {
+            voiceOut.fetchAvailableVoices(apiKey).fold(
+                onSuccess = { list ->
+                    _elevenVoices.value = list
+                    _voiceTestResult.value = VoiceTestResult(true, "${list.size} voices account se load ho gayi — niche se tap karke chuno!")
+                },
+                onFailure = { err ->
+                    _elevenVoices.value = emptyList()
+                    _voiceTestResult.value = VoiceTestResult(false, err.message ?: "Voices load nahi ho payi")
+                }
+            )
         }
     }
 

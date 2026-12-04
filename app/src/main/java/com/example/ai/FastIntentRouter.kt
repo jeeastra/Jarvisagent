@@ -241,10 +241,10 @@ class FastIntentRouter(
             OrbStateBus.setHue(100f)
             return FastIntentResult.Handled("ऑर्ब को हरा कर दिया।", SituationMood.DESIGN)
         }
-        if (lower.contains("orb") && lower.containsAny("orange", "default", "reset color")) {
+        if (lower.contains("orb") && lower.containsAny("white", "silver", "monochrome", "orange", "default", "reset color")) {
             configStore.updateConfig { it.copy(orbHueDegrees = 0f, overlay = it.overlay.copy(hueDegrees = 0f)) }
             OrbStateBus.setHue(0f)
-            return FastIntentResult.Handled("ऑर्ब वापस अपने क्लासिक ऑरेंज रंग में आ गया।", SituationMood.DESIGN)
+            return FastIntentResult.Handled("Orb wapas apne monochrome white HUD look me aa gaya.", SituationMood.DESIGN)
         }
         if (lower.containsAny("orb bada", "overlay bada", "orb size badhao")) {
             val nextSize = (OrbStateBus.overlaySettings.value.sizeDp + 24f).coerceAtMost(180f)

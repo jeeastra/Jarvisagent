@@ -17,17 +17,9 @@ val JarvisShapes = Shapes(
 
 fun hueShiftColor(base: Color, hueOffsetDegrees: Float): Color {
     if (abs(hueOffsetDegrees) < 0.5f) return base
-    val hsv = FloatArray(3)
-    android.graphics.Color.colorToHSV(
-        android.graphics.Color.argb(
-            (base.alpha * 255).toInt(),
-            (base.red * 255).toInt(),
-            (base.green * 255).toInt(),
-            (base.blue * 255).toInt()
-        ),
-        hsv
-    )
-    hsv[0] = ((hsv[0] + hueOffsetDegrees) % 360f + 360f) % 360f
+    // Base is monochrome white/silver; when user explicitly asks for a colored tint, seed vivid cyan-gold HSV base
+    val hsv = floatArrayOf(0f, 0.85f, (base.red * 0.3f + base.green * 0.59f + base.blue * 0.11f).coerceIn(0.45f, 1f))
+    hsv[0] = ((28f + hueOffsetDegrees) % 360f + 360f) % 360f
     return Color(android.graphics.Color.HSVToColor((base.alpha * 255).toInt(), hsv))
 }
 
@@ -57,8 +49,8 @@ fun JarvisTheme(
         onSurface = JarvisTextPrimary,
         surfaceVariant = JarvisSurfaceElevated,
         onSurfaceVariant = JarvisTextMuted,
-        outline = accent.copy(alpha = 0.45f),
-        outlineVariant = dimAccent.copy(alpha = 0.35f),
+        outline = accent.copy(alpha = 0.52f),
+        outlineVariant = dimAccent.copy(alpha = 0.34f),
         error = JarvisDanger,
         onError = JarvisBackground
     )
