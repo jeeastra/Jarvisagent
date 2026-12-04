@@ -56,6 +56,8 @@ data class JarvisRuntimeConfig(
     val activeCodeStrongModel: String = "gemini-4-hydrogen (Firebase AI)",
     val activeVisionModel: String = "gemini-4-hydrogen (Firebase AI)",
     val activeAgentModel: String = "gemini-3.5-flash-lite (Firebase AI)",
+    val speakingLanguageStyle: String = "HINGLISH_NATURAL",
+    val customSpeakingPrompt: String = "",
     val lastError: String = ""
 )
 
@@ -122,6 +124,8 @@ class JarvisConfigStore(context: Context) {
         val MODEL_CODE = stringPreferencesKey("model_code")
         val MODEL_VISION = stringPreferencesKey("model_vision")
         val MODEL_AGENT = stringPreferencesKey("model_agent")
+        val SPEAKING_STYLE = stringPreferencesKey("speaking_style")
+        val CUSTOM_SPEAKING_PROMPT = stringPreferencesKey("custom_speaking_prompt")
         val LAST_ERROR = stringPreferencesKey("last_error")
         val LAST_CRASH = stringPreferencesKey("last_crash")
         val LAST_INTERACTION_MS = longPreferencesKey("last_interaction_ms")
@@ -175,6 +179,8 @@ class JarvisConfigStore(context: Context) {
             activeCodeStrongModel = p[Keys.MODEL_CODE] ?: "gemini-4-hydrogen (Firebase AI)",
             activeVisionModel = p[Keys.MODEL_VISION] ?: "gemini-4-hydrogen (Firebase AI)",
             activeAgentModel = p[Keys.MODEL_AGENT] ?: "gemini-3.5-flash-lite (Firebase AI)",
+            speakingLanguageStyle = p[Keys.SPEAKING_STYLE] ?: "HINGLISH_NATURAL",
+            customSpeakingPrompt = p[Keys.CUSTOM_SPEAKING_PROMPT] ?: "",
             lastError = p[Keys.LAST_ERROR] ?: ""
         )
     }
@@ -227,6 +233,8 @@ class JarvisConfigStore(context: Context) {
             p[Keys.MODEL_CODE] = updated.activeCodeStrongModel
             p[Keys.MODEL_VISION] = updated.activeVisionModel
             p[Keys.MODEL_AGENT] = updated.activeAgentModel
+            p[Keys.SPEAKING_STYLE] = updated.speakingLanguageStyle
+            p[Keys.CUSTOM_SPEAKING_PROMPT] = updated.customSpeakingPrompt
             p[Keys.LAST_ERROR] = updated.lastError
         }
         syncFilesDirJson(updated)

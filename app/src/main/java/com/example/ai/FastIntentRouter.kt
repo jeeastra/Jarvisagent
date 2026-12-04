@@ -27,7 +27,12 @@ sealed interface FastIntentResult {
     ) : FastIntentResult
 
     data class StartTraining(val taskHint: String) : FastIntentResult
-    data object StopAndSaveTraining : FastIntentResult
+    data class StopAndSaveTraining(val taskNameHint: String = "") : FastIntentResult
+    data class TeachSpeakingStyle(
+        val presetKey: String?,
+        val customRule: String,
+        val isReset: Boolean = false
+    ) : FastIntentResult
     data class ReplayTrainedTask(val taskId: Long) : FastIntentResult
     data object TriggerSos : FastIntentResult
     data object NotMatched : FastIntentResult
@@ -48,14 +53,17 @@ class FastIntentRouter(
             return FastIntentResult.TriggerSos
         }
 
-        // 2. Teach-by-Watching Training Controls
-        if (lower.containsAny("naya task seekho", "task train karo", "sikhao", "watch and learn", "seekho ye", "learn this task")) {
-            val hint = text.replace(Regex("(?i)(naya task seekho|task train karo|sikhao|watch and learn|seekho ye|learn this task|:)"), "").trim()
-            return FastIntentResult.StartTraining(hint)
+        // 2. Teach-by-Watching Training Controls ("train mode on" / "train mode off" / "normal mode" / "seekh liya")
+        TaskTrainingManager.parseTrainingVoiceCommand(text, TaskTrainingManager.isRecording.value)?.let { (isStart, hint) ->
+            return if (isStart) {
+                FastIntentResult.StartTraining(hint)
+            } else {
+                FastIntentResult.StopAndSaveTraining(hint)
+            }
         }
-        if (TaskTrainingManager.isRecording.value && lower.containsAny("seekh liya", "training band", "stop training", "save task", "ho gaya save")) {
-            return FastIntentResult.StopAndSaveTraining
-        }
+
+        // 2b. Teach Speaking Style / Local Language / Hinglish Reset
+        parseSpeakingStyleVoiceCommand(text)?.let { return it }
 
         // 3. Check Learned Trained Tasks FIRST (ultra-fast zero-LLM replay!)
         val trainedTasks = dao.getAllTrainedTasks()
@@ -325,5 +333,50 @@ class FastIntentRouter(
         }
     }
 
-    private fun String.containsAny(vararg keys: String): Boolean = keys.any { this.contains(it) }
+    companion object {
+        private fun String.containsAny(vararg keys: String): Boolean = keys.any { this.contains(it) }
+
+        fun parseSpeakingStyleVoiceCommand(rawText: String): FastIntentResult.TeachSpeakingStyle? {
+            val text = rawText.trim()
+            val lower = text.lowercase()
+
+            if (lower.containsAny("style reset", "bolne ka style reset", "normal hinglish me bolo", "hinglish me wapas")) {
+                return FastIntentResult.TeachSpeakingStyle(
+                    presetKey = SpeakingStylePreset.HINGLISH_NATURAL.key,
+                    customRule = "",
+                    isReset = true
+                )
+            }
+
+            val presetMatch = when {
+                lower.containsAny("bhojpuri me bolo", "bhojpuri style", "bhojpuri seekho") -> SpeakingStylePreset.BHOJPURI.key
+                lower.containsAny("haryanvi me bolo", "haryanvi style", "desi style me bolo", "haryanvi seekho") -> SpeakingStylePreset.HARYANVI.key
+                lower.containsAny("punjabi me bolo", "punjabi style", "punjabi seekho") -> SpeakingStylePreset.PUNJABI_MIX.key
+                lower.containsAny("bambaiya me bolo", "tapori style", "tapori me bolo") -> SpeakingStylePreset.BAMBAIYA.key
+                lower.containsAny("marathi me bolo", "marathi style", "marathi seekho") -> SpeakingStylePreset.MARATHI_MIX.key
+                lower.containsAny("pure hindi me bolo", "shuddh hindi me bolo") -> SpeakingStylePreset.SHUDDH_HINDI.key
+                lower.containsAny("hinglish me bolo", "hinglish style") -> SpeakingStylePreset.HINGLISH_NATURAL.key
+                else -> null
+            }
+
+            val teachTriggers = listOf(
+                "bolne ka tareeka", "bolne ka tarika", "bolne ka style", "local bhasha",
+                "meri bhasha", "aise bola karo", "is tarah bolo", "ise aise bolo"
+            )
+            val hasTeachTrigger = teachTriggers.any { lower.contains(it) }
+            if (presetMatch == null && !hasTeachTrigger) return null
+
+            var custom = text
+            for (t in teachTriggers) {
+                custom = custom.replace(Regex("(?i)${Regex.escape(t)}"), "")
+            }
+            custom = custom.replace(Regex("(?i)^[:\\s,-]*(seekho|badlo|set karo|sikhao|ye hai|ki)?[:\\s,-]*"), "").trim()
+
+            return FastIntentResult.TeachSpeakingStyle(
+                presetKey = presetMatch ?: SpeakingStylePreset.CUSTOM_LOCAL.key,
+                customRule = custom,
+                isReset = false
+            )
+        }
+    }
 }

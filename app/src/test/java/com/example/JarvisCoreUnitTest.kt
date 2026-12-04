@@ -49,4 +49,42 @@ class JarvisCoreUnitTest {
         assertNotNull(matched)
         assertTrue(matched?.id == 1L)
     }
+
+    @Test
+    fun trainMode_parsesOnOffAndNormalCommands() {
+        val start = TaskTrainingManager.parseTrainingVoiceCommand("Jarvis train mode on", isCurrentlyRecording = false)
+        assertNotNull(start)
+        assertTrue(start!!.first)
+
+        val startWithHint = TaskTrainingManager.parseTrainingVoiceCommand("train mode on instagram reels", isCurrentlyRecording = false)
+        assertNotNull(startWithHint)
+        assertTrue(startWithHint!!.first)
+        assertEquals("instagram reels", startWithHint.second)
+
+        val stopOff = TaskTrainingManager.parseTrainingVoiceCommand("train mode off", isCurrentlyRecording = true)
+        assertNotNull(stopOff)
+        assertEquals(false, stopOff!!.first)
+
+        val stopNormal = TaskTrainingManager.parseTrainingVoiceCommand("wapas normal mode", isCurrentlyRecording = true)
+        assertNotNull(stopNormal)
+        assertEquals(false, stopNormal!!.first)
+    }
+
+    @Test
+    fun speakingStyle_parsesLocalBhashaAndResetCommands() {
+        val bhojpuri = com.example.ai.FastIntentRouter.parseSpeakingStyleVoiceCommand("Jarvis Bhojpuri me bolo")
+        assertNotNull(bhojpuri)
+        assertEquals(com.example.ai.SpeakingStylePreset.BHOJPURI.key, bhojpuri!!.presetKey)
+        assertEquals(false, bhojpuri.isReset)
+
+        val custom = com.example.ai.FastIntentRouter.parseSpeakingStyleVoiceCommand("Meri local bhasha seekho: hamesha 'Ghani khamma' bolna")
+        assertNotNull(custom)
+        assertEquals(com.example.ai.SpeakingStylePreset.CUSTOM_LOCAL.key, custom!!.presetKey)
+        assertTrue(custom.customRule.contains("Ghani khamma"))
+
+        val reset = com.example.ai.FastIntentRouter.parseSpeakingStyleVoiceCommand("Normal Hinglish me bolo")
+        assertNotNull(reset)
+        assertTrue(reset!!.isReset)
+        assertEquals(com.example.ai.SpeakingStylePreset.HINGLISH_NATURAL.key, reset.presetKey)
+    }
 }

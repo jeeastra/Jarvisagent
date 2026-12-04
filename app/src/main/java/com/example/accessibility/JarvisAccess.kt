@@ -64,6 +64,9 @@ class JarvisAccess : AccessibilityService() {
 
     private var cachedNodes: List<AccessibilityNodeInfo> = emptyList()
     private val screenshotExecutor = Executors.newSingleThreadExecutor()
+    private val appLabelCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    @Volatile
+    private var lastTreeRefreshMs = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -84,18 +87,25 @@ class JarvisAccess : AccessibilityService() {
         val pkg = event.packageName?.toString().orEmpty()
         val type = event.eventType
 
-        // Continuous Screen Watcher: record user actions while TaskTrainingManager is in Watch & Learn mode
+        // Continuous Screen Watcher: record user actions immediately while Watch & Learn is active
         if (TaskTrainingManager.isRecording.value && pkg.isNotBlank() && pkg != packageName) {
             captureTrainingEvent(event, pkg)
         }
 
-        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-            type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            lastTreeRefreshMs = System.currentTimeMillis()
+            val state = refreshScreenTree(pkgHint = pkg)
+            if (pkg.isNotBlank() && pkg != packageName) {
+                onAppChangedCallback?.invoke(pkg, state.appLabel)
+            }
+        } else if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
             type == AccessibilityEvent.TYPE_VIEW_SCROLLED
         ) {
-            val state = refreshScreenTree(pkgHint = pkg)
-            if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg.isNotBlank() && pkg != packageName) {
-                onAppChangedCallback?.invoke(pkg, state.appLabel)
+            val now = System.currentTimeMillis()
+            val minInterval = if (pkg == packageName) 600L else 350L
+            if (now - lastTreeRefreshMs >= minInterval) {
+                lastTreeRefreshMs = now
+                refreshScreenTree(pkgHint = pkg)
             }
         }
     }
@@ -489,12 +499,15 @@ class JarvisAccess : AccessibilityService() {
     }
 
     private fun resolveAppLabel(pkg: String): String {
-        return try {
+        appLabelCache[pkg]?.let { return it }
+        val resolved = try {
             val info = packageManager.getApplicationInfo(pkg, 0)
             packageManager.getApplicationLabel(info).toString()
         } catch (_: Exception) {
             pkg.substringAfterLast(".")
         }
+        appLabelCache[pkg] = resolved
+        return resolved
     }
 
     private fun isLauncherPackage(pkg: String): Boolean {

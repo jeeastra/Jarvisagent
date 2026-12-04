@@ -112,7 +112,7 @@ fun TrainAndMonitorScreen(
                         )
                     }
                     Text(
-                        text = "Start dabao aur koi bhi app khud operate karo. Jarvis continuous screen dekh ke har tap, type aur scroll seekh lega — aur agli baar bina LLM delay ke fast replay karega!",
+                        text = "1) Voice se 'Train mode on' bolo (ya niche Start dabao).\n2) Koi bhi app khol kar apna task normally operate karo — Jarvis screen dekh ke har step record karega.\n3) Ho jane par 'Train mode off' ya 'Seekh liya' bolo — task save hoke Jarvis normal mode me wapas aa jayega.",
                         style = MaterialTheme.typography.bodySmall,
                         color = JarvisTextMuted
                     )

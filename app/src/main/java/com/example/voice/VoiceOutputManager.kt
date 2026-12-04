@@ -5,6 +5,7 @@ import android.media.MediaPlayer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.example.data.JarvisConfigStore
+import com.example.data.JarvisRuntimeConfig
 import com.example.orb.JarvisRunState
 import com.example.orb.OrbStateBus
 import kotlinx.coroutines.CompletableDeferred
@@ -52,8 +53,13 @@ class VoiceOutputManager(
     private var mediaPlayer: MediaPlayer? = null
     private val sentenceQueue = Channel<Job>(Channel.UNLIMITED)
     private var lastWarningShown = false
+    @Volatile
+    private var latestConfig = JarvisRuntimeConfig()
 
     init {
+        scope.launch {
+            configStore.configFlow.collect { latestConfig = it }
+        }
         initAndroidTts()
         startConsumer()
     }
@@ -92,12 +98,12 @@ class VoiceOutputManager(
     }
 
     fun enqueueSentence(text: String) {
-        val clean = text.trim()
+        val clean = sanitizeForSpeech(text)
         if (clean.isBlank()) return
 
-        val cfg = runCatching { kotlinx.coroutines.runBlocking { configStore.getConfig() } }.getOrNull()
+        val cfg = latestConfig
         val secrets = configStore.getSecrets()
-        val voiceId = cfg?.elevenLabsVoiceId.orEmpty()
+        val voiceId = cfg.elevenLabsVoiceId
         val apiKey = secrets.elevenLabsApiKey
 
         // Start ElevenLabs fetch IMMEDIATELY in parallel while previous sentence plays
@@ -268,6 +274,27 @@ class VoiceOutputManager(
             if (!done.isCompleted) done.complete(Unit)
         }
         done.await()
+    }
+
+    private fun sanitizeForSpeech(raw: String): String {
+        val noMarkdown = raw
+            .replace(Regex("[*_`#~|]"), " ")
+            .replace(Regex("https?://\\S+"), "link")
+        val sb = StringBuilder(noMarkdown.length)
+        var i = 0
+        while (i < noMarkdown.length) {
+            val cp = noMarkdown.codePointAt(i)
+            val charCount = Character.charCount(cp)
+            val isEmojiOrSymbol = cp >= 0x1F000 ||
+                (cp in 0x2600..0x27BF) ||
+                cp == 0xFE0F ||
+                cp == 0x200D
+            if (!isEmojiOrSymbol) {
+                sb.appendCodePoint(cp)
+            }
+            i += charCount
+        }
+        return sb.toString().replace(Regex("\\s+"), " ").trim()
     }
 
     fun shutdown() {

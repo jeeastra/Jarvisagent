@@ -58,7 +58,7 @@ internal data class OrbitParticle(
 
 internal object OrbGeometry {
     val fibonacciPoints: List<SpherePoint> by lazy {
-        val n = 64
+        val n = 42
         val goldenAngle = PI * (3.0 - sqrt(5.0))
         List(n) { i ->
             val y = 1.0 - (i / (n - 1.0)) * 2.0
@@ -81,7 +81,7 @@ internal object OrbGeometry {
                 val dy = pts[i].y - pts[j].y
                 val dz = pts[i].z - pts[j].z
                 val distSq = dx * dx + dy * dy + dz * dz
-                if (distSq < 0.34f) {
+                if (distSq < 0.36f) {
                     list.add(i to j)
                 }
             }
@@ -91,15 +91,15 @@ internal object OrbGeometry {
 
     val particles: List<OrbitParticle> by lazy {
         val rng = Random(4219)
-        List(360) {
+        List(110) {
             OrbitParticle(
                 angle = rng.nextFloat() * (2f * PI.toFloat()),
                 radiusMul = 0.72f + rng.nextFloat() * 0.44f,
                 speed = (0.25f + rng.nextFloat() * 0.85f) * if (rng.nextBoolean()) 1f else -1f,
                 tilt = (rng.nextFloat() - 0.5f) * 1.15f,
                 phase = rng.nextFloat() * 6.28f,
-                size = 1.1f + rng.nextFloat() * 2.4f,
-                alpha = 0.25f + rng.nextFloat() * 0.65f
+                size = 1.3f + rng.nextFloat() * 2.2f,
+                alpha = 0.32f + rng.nextFloat() * 0.58f
             )
         }
     }
@@ -111,16 +111,29 @@ fun JarvisOrbCanvas(
     modifier: Modifier = Modifier,
     onTap: (() -> Unit)? = null
 ) {
-    var timeSec by remember { mutableFloatStateOf(0f) }
+    // Keep timeSec in a state object read ONLY inside Canvas/graphicsLayer so Compose never recomposes 30-60x/sec
+    val timeSecState = remember { mutableFloatStateOf(0f) }
     var flipToggle by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
         var lastNs = 0L
+        var accumDt = 0f
         while (true) {
+            if (!lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                lastNs = 0L
+                kotlinx.coroutines.delay(150L)
+                continue
+            }
             withFrameNanos { frameNs ->
                 if (lastNs != 0L) {
-                    val dt = ((frameNs - lastNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                    timeSec += dt
+                    val dt = ((frameNs - lastNs) / 1_000_000_000f).coerceIn(0f, 0.06f)
+                    accumDt += dt
+                    // ~30fps smooth pacing cuts emulator & GPU load in half while staying fluid
+                    if (accumDt >= 0.030f) {
+                        timeSecState.floatValue += accumDt
+                        accumDt = 0f
+                    }
                 }
                 lastNs = frameNs
             }
@@ -173,6 +186,11 @@ fun JarvisOrbCanvas(
         hueShiftColor(raw, snapshot.hueDegrees)
     }
 
+    // Reusable projection scratch buffers (zero per-frame allocations)
+    val projX = remember { FloatArray(OrbGeometry.fibonacciPoints.size) }
+    val projY = remember { FloatArray(OrbGeometry.fibonacciPoints.size) }
+    val projDepth = remember { FloatArray(OrbGeometry.fibonacciPoints.size) }
+
     val interactionSource = remember { MutableInteractionSource() }
 
     Box(
@@ -190,6 +208,7 @@ fun JarvisOrbCanvas(
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            val timeSec = timeSecState.floatValue
             val minDim = size.minDimension
             val cx = size.width / 2f
             val cy = size.height / 2f
@@ -206,24 +225,20 @@ fun JarvisOrbCanvas(
             }
             val r = baseRadius * breathe
 
-            // 1. Ambient outer glow
+            // 1. Lightweight layered ambient outer glow (no per-frame gradient allocations)
             drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        baseAccent.copy(alpha = 0.28f),
-                        baseAccent.copy(alpha = 0.08f),
-                        Color.Transparent
-                    ),
-                    center = Offset(cx, cy),
-                    radius = r * 1.95f
-                ),
-                radius = r * 1.95f,
-                center = Offset(cx, cy),
-                blendMode = BlendMode.Plus
+                color = baseAccent.copy(alpha = 0.09f),
+                radius = r * 1.68f,
+                center = Offset(cx, cy)
+            )
+            drawCircle(
+                color = baseAccent.copy(alpha = 0.14f),
+                radius = r * 1.18f,
+                center = Offset(cx, cy)
             )
 
-            // 2. 34 radial audio-reactive rays
-            val rayCount = 34
+            // 2. 24 crisp radial audio-reactive rays (zero Brush allocations)
+            val rayCount = 24
             val rayBaseAmp = when (snapshot.runState) {
                 JarvisRunState.SPEAKING -> 0.28f + snapshot.audioLevel * 0.55f
                 JarvisRunState.THINKING -> 0.35f + 0.15f * sin(t * 2f)
@@ -231,31 +246,25 @@ fun JarvisOrbCanvas(
                 JarvisRunState.TRAINING -> 0.30f
                 else -> 0.16f
             }
+            val rayStroke = (minDim * 0.0048f).coerceAtLeast(1.5f)
+            val rayColor = brightCore.copy(alpha = 0.48f)
             for (i in 0 until rayCount) {
                 val angle = (i.toFloat() / rayCount) * (2f * PI.toFloat()) + t * 0.18f
+                val cosA = cos(angle)
+                val sinA = sin(angle)
                 val pulse = 0.5f + 0.5f * sin(t * 2.7f + i * 1.3f)
                 val innerR = r * 0.28f
                 val outerR = r * (0.72f + rayBaseAmp * pulse)
-                val start = Offset(cx + cos(angle) * innerR, cy + sin(angle) * innerR)
-                val end = Offset(cx + cos(angle) * outerR, cy + sin(angle) * outerR)
                 drawLine(
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            brightCore.copy(alpha = 0.55f),
-                            baseAccent.copy(alpha = 0.45f),
-                            baseAccent.copy(alpha = 0f)
-                        ),
-                        start = start,
-                        end = end
-                    ),
-                    start = start,
-                    end = end,
-                    strokeWidth = (minDim * 0.0045f).coerceAtLeast(1.5f),
-                    blendMode = BlendMode.Plus
+                    color = rayColor,
+                    start = Offset(cx + cosA * innerR, cy + sinA * innerR),
+                    end = Offset(cx + cosA * outerR, cy + sinA * outerR),
+                    strokeWidth = rayStroke,
+                    cap = StrokeCap.Round
                 )
             }
 
-            // 3. Rotating 64-point Fibonacci wireframe icosphere
+            // 3. Rotating 42-point Fibonacci wireframe icosphere (zero allocations)
             val rotY = t * 0.55f
             val rotX = t * 0.31f
             val cosY = cos(rotY)
@@ -263,26 +272,26 @@ fun JarvisOrbCanvas(
             val cosX = cos(rotX)
             val sinX = sin(rotX)
             val sphereR = r * 0.66f
-
-            val projected = OrbGeometry.fibonacciPoints.map { p ->
+            val pts = OrbGeometry.fibonacciPoints
+            for (i in pts.indices) {
+                val p = pts[i]
                 val x1 = p.x * cosY - p.z * sinY
                 val z1 = p.x * sinY + p.z * cosY
                 val y2 = p.y * cosX - z1 * sinX
                 val z2 = p.y * sinX + z1 * cosX
-                val depth = (z2 + 1.5f) / 2.5f
-                Triple(cx + x1 * sphereR, cy + y2 * sphereR, depth)
+                projX[i] = cx + x1 * sphereR
+                projY[i] = cy + y2 * sphereR
+                projDepth[i] = ((z2 + 1.5f) / 2.5f).coerceIn(0.15f, 1f)
             }
 
+            val wireStroke = (minDim * 0.0032f).coerceAtLeast(1.1f)
             for ((aIdx, bIdx) in OrbGeometry.edges) {
-                val a = projected[aIdx]
-                val b = projected[bIdx]
-                val avgDepth = ((a.third + b.third) * 0.5f).coerceIn(0.15f, 1f)
+                val avgDepth = ((projDepth[aIdx] + projDepth[bIdx]) * 0.5f).coerceIn(0.15f, 1f)
                 drawLine(
-                    color = warmGlow.copy(alpha = 0.18f + avgDepth * 0.42f),
-                    start = Offset(a.first, a.second),
-                    end = Offset(b.first, b.second),
-                    strokeWidth = (minDim * 0.003f).coerceAtLeast(1.1f),
-                    blendMode = BlendMode.Plus
+                    color = warmGlow.copy(alpha = 0.20f + avgDepth * 0.45f),
+                    start = Offset(projX[aIdx], projY[aIdx]),
+                    end = Offset(projX[bIdx], projY[bIdx]),
+                    strokeWidth = wireStroke
                 )
             }
 
@@ -295,26 +304,25 @@ fun JarvisOrbCanvas(
                 val arcStroke = (minDim * (0.011f - arcIdx * 0.0012f)).coerceAtLeast(2f)
 
                 drawArc(
-                    color = baseAccent.copy(alpha = 0.72f - arcIdx * 0.09f),
+                    color = baseAccent.copy(alpha = 0.78f - arcIdx * 0.09f),
                     startAngle = startDeg,
                     sweepAngle = sweepDeg,
                     useCenter = false,
                     topLeft = Offset(cx - arcR, cy - arcR),
                     size = Size(arcR * 2f, arcR * 2f),
-                    style = Stroke(width = arcStroke, cap = StrokeCap.Round),
-                    blendMode = BlendMode.Plus
+                    style = Stroke(width = arcStroke, cap = StrokeCap.Round)
                 )
 
                 drawCircle(
-                    color = warmGlow.copy(alpha = 0.22f - arcIdx * 0.025f),
+                    color = warmGlow.copy(alpha = 0.24f - arcIdx * 0.025f),
                     radius = arcR * 1.03f,
                     center = Offset(cx, cy),
-                    style = Stroke(width = (minDim * 0.0022f).coerceAtLeast(1f)),
-                    blendMode = BlendMode.Plus
+                    style = Stroke(width = (minDim * 0.0022f).coerceAtLeast(1f))
                 )
             }
 
-            // 5. ~360 orbiting energy particles
+            // 5. 110 orbiting energy particles
+            val ptScale = (minDim / 420f).coerceIn(0.6f, 1.5f)
             for (pt in OrbGeometry.particles) {
                 val a = pt.angle + t * pt.speed
                 val orbitR = r * pt.radiusMul * (1f + 0.05f * sin(t * 2f + pt.phase))
@@ -322,33 +330,31 @@ fun JarvisOrbCanvas(
                 val py = cy + sin(a) * orbitR * cos(pt.tilt) + cos(a + pt.phase) * orbitR * 0.14f * sin(pt.tilt)
                 drawCircle(
                     color = warmGlow.copy(alpha = pt.alpha),
-                    radius = pt.size * (minDim / 420f).coerceIn(0.6f, 1.5f),
-                    center = Offset(px, py),
-                    blendMode = BlendMode.Plus
+                    radius = pt.size * ptScale,
+                    center = Offset(px, py)
                 )
             }
 
-            // 6. Glowing white-gold solar core
+            // 6. Glowing white-gold solar core (layered discs, zero per-frame gradient allocation)
             drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color.White,
-                        brightCore.copy(alpha = 0.95f),
-                        baseAccent.copy(alpha = 0.65f),
-                        Color.Transparent
-                    ),
-                    center = Offset(cx, cy),
-                    radius = r * 0.42f
-                ),
+                color = baseAccent.copy(alpha = 0.42f),
                 radius = r * 0.42f,
-                center = Offset(cx, cy),
-                blendMode = BlendMode.Plus
+                center = Offset(cx, cy)
+            )
+            drawCircle(
+                color = brightCore.copy(alpha = 0.78f),
+                radius = r * 0.28f,
+                center = Offset(cx, cy)
+            )
+            drawCircle(
+                color = Color.White.copy(alpha = 0.92f),
+                radius = r * 0.16f,
+                center = Offset(cx, cy)
             )
         }
 
-        // 7. Situation-aware centered Emoji with 150ms cross-fade & gentle pulse
+        // 7. Situation-aware centered Emoji with 150ms cross-fade & gentle pulse inside graphicsLayer (no recomposition)
         if (activeEmoji.isNotBlank()) {
-            val pulseScale = 1f + 0.06f * sin(timeSec * 4.2f)
             AnimatedContent(
                 targetState = activeEmoji,
                 transitionSpec = {
@@ -360,6 +366,7 @@ fun JarvisOrbCanvas(
                     text = emoji,
                     fontSize = 36.sp,
                     modifier = Modifier.graphicsLayer {
+                        val pulseScale = 1f + 0.06f * sin(timeSecState.floatValue * 4.2f)
                         scaleX = pulseScale
                         scaleY = pulseScale
                     }

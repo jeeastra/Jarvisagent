@@ -146,7 +146,6 @@ fun JarvisRootShell(viewModel: JarvisViewModel) {
         }
     }
     val secrets by viewModel.secrets.collectAsStateWithLifecycle()
-    val orbState by viewModel.orbState.collectAsStateWithLifecycle()
     val overlay by viewModel.overlaySettings.collectAsStateWithLifecycle()
     val liveScreen by viewModel.liveScreen.collectAsStateWithLifecycle()
     val messages by viewModel.chatMessages.collectAsStateWithLifecycle()
@@ -313,35 +312,38 @@ fun JarvisRootShell(viewModel: JarvisViewModel) {
                     }
 
                     when (selectedTab) {
-                        0 -> HomeScreen(
-                            orbState = orbState,
-                            config = config,
-                            liveScreen = liveScreen,
-                            messages = messages,
-                            isRunning = JarvisService.isRunning || isListeningActive,
-                            isTraining = isTraining,
-                            voskProgress = voskProgress,
-                            onOrbTap = {
-                                if (viewModel.isSpeaking.value) viewModel.onOrbTapped()
-                                else ensureMicThen { viewModel.onOrbTapped() }
-                            },
-                            onToggleStartStop = {
-                                if (JarvisService.isRunning || isListeningActive) {
-                                    viewModel.toggleAssistantService()
-                                } else {
-                                    ensureMicThen { viewModel.toggleAssistantService() }
-                                }
-                            },
-                            onToggleOverlay = {
-                                if (!overlay.enabled && !android.provider.Settings.canDrawOverlays(context)) {
-                                    showSettings = true
-                                } else {
-                                    viewModel.updateOverlay { it.copy(enabled = !it.enabled) }
-                                }
-                            },
-                            onStartTraining = { viewModel.startWatchAndLearnTraining("") },
-                            onStopTraining = { viewModel.stopAndSaveTraining("", "") }
-                        )
+                        0 -> {
+                            val orbState by viewModel.orbState.collectAsStateWithLifecycle()
+                            HomeScreen(
+                                orbState = orbState,
+                                config = config,
+                                liveScreen = liveScreen,
+                                messages = messages,
+                                isRunning = JarvisService.isRunning || isListeningActive,
+                                isTraining = isTraining,
+                                voskProgress = voskProgress,
+                                onOrbTap = {
+                                    if (viewModel.isSpeaking.value) viewModel.onOrbTapped()
+                                    else ensureMicThen { viewModel.onOrbTapped() }
+                                },
+                                onToggleStartStop = {
+                                    if (JarvisService.isRunning || isListeningActive) {
+                                        viewModel.toggleAssistantService()
+                                    } else {
+                                        ensureMicThen { viewModel.toggleAssistantService() }
+                                    }
+                                },
+                                onToggleOverlay = {
+                                    if (!overlay.enabled && !android.provider.Settings.canDrawOverlays(context)) {
+                                        showSettings = true
+                                    } else {
+                                        viewModel.updateOverlay { it.copy(enabled = !it.enabled) }
+                                    }
+                                },
+                                onStartTraining = { viewModel.startWatchAndLearnTraining("") },
+                                onStopTraining = { viewModel.stopAndSaveTraining("", "") }
+                            )
+                        }
                         1 -> ChatScreen(
                             messages = messages,
                             onSendText = { viewModel.handleUserInput(it) },

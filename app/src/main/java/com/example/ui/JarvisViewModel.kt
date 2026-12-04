@@ -281,12 +281,23 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun startWatchAndLearnTraining(taskHint: String) {
-        if (!JarvisService.isRunning && android.provider.Settings.canDrawOverlays(ctx)) {
+        if (JarvisAccess.instance == null) {
+            val msg = "⚠️ Watch & Learn ke liye pehle Settings me 'Accessibility (Screen Watch & Control)' ON karo, tabhi main screen dekh ke seekh paunga."
+            OrbStateBus.setSituation(SituationMood.CAUTION, detail = "Enable Accessibility")
+            viewModelScope.launch {
+                dao.insertChatMessage(ChatMessageEntity(role = "warning", text = msg, emoji = "⚠️"))
+            }
+            voiceOut.enqueueSentence(msg)
+            return
+        }
+        if (android.provider.Settings.canDrawOverlays(ctx)) {
             updateOverlay { it.copy(enabled = true) }
-            JarvisService.start(ctx)
+            if (!JarvisService.isRunning) {
+                JarvisService.start(ctx)
+            }
         }
         TaskTrainingManager.startTraining(taskHint)
-        val msg = "Watch & Learn chalu hai! Ab aap jo app/task chalayenge main dekh ke seekh lunga. Khatam hone par 'Seekh liya' bolo ya Stop Training dabao."
+        val msg = "Train mode ON! Main screen dekh raha hoon — ab jis app me jo task sikhana hai wo phone pe karke dikhao. Khatam hone par 'Train mode off' ya 'Seekh liya' bolo."
         viewModelScope.launch {
             dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg, emoji = "👀"))
         }
@@ -297,12 +308,16 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val saved = TaskTrainingManager.stopAndSave(dao, name, triggerPhrases)
             val msg = if (saved != null) {
-                "Badiya! Maine '${saved.name}' seekh liya (${TaskTrainingManager.parseSteps(saved.stepsJson).size} steps). Ab bas '${saved.triggerPhrases.substringBefore(",")}' bolna aur main turant kar dunga!"
+                "Badiya! Maine '${saved.name}' (${TaskTrainingManager.parseSteps(saved.stepsJson).size} steps) seekh liya aur normal mode me wapas aa gaya. Ab bas '${saved.triggerPhrases.substringBefore(",")}' bolna!"
             } else {
-                "Koi action record nahi hua, isliye save nahi kiya."
+                "Koi action record nahi hua, normal mode me wapas aa gaya hoon."
             }
             dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg, emoji = if (saved != null) "🎓" else "⚠️"))
             voiceOut.enqueueSentence(msg)
+            delay(1500L)
+            if (!TaskTrainingManager.isRecording.value && !voiceOut.isSpeaking.value) {
+                OrbStateBus.setRunState(JarvisRunState.IDLE, "Normal mode active")
+            }
         }
     }
 
@@ -324,6 +339,58 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun deleteTrainedTask(id: Long) {
         viewModelScope.launch { dao.deleteTrainedTask(id) }
+    }
+
+    fun saveSpeakingStyle(presetKey: String, customPrompt: String) {
+        viewModelScope.launch {
+            configStore.updateConfig {
+                it.copy(
+                    speakingLanguageStyle = presetKey,
+                    customSpeakingPrompt = customPrompt.trim()
+                )
+            }
+            val preset = com.example.ai.SpeakingStylePreset.fromKey(presetKey)
+            val msg = "बढ़िया! अब मेरी बोलने की स्टाइल '${preset.label}' सेट हो गई है।"
+            OrbStateBus.setSituation(SituationMood.HAPPY, detail = preset.label)
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg, emoji = "🗣️"))
+            voiceOut.enqueueSentence(msg)
+        }
+    }
+
+    private fun applyTaughtSpeakingStyle(presetKey: String?, customRule: String, isReset: Boolean) {
+        viewModelScope.launch {
+            val updatedCfg = configStore.getConfig().let { cur ->
+                val nextPreset = presetKey ?: cur.speakingLanguageStyle
+                val nextCustom = when {
+                    isReset -> ""
+                    customRule.isBlank() -> cur.customSpeakingPrompt
+                    cur.customSpeakingPrompt.isBlank() -> customRule
+                    else -> "${cur.customSpeakingPrompt}\n- $customRule".takeLast(600)
+                }
+                cur.copy(speakingLanguageStyle = nextPreset, customSpeakingPrompt = nextCustom)
+            }
+            configStore.updateConfig { updatedCfg }
+            if (!isReset && customRule.isNotBlank()) {
+                dao.insertMemoryFact(MemoryFactEntity(key = "local_speaking_style", value = customRule))
+            }
+            val reply = when {
+                isReset -> "ठीक है यार, वापस अपनी नेचुरल Hinglish में आ गया हूँ!"
+                updatedCfg.speakingLanguageStyle == com.example.ai.SpeakingStylePreset.BHOJPURI.key ->
+                    "बढ़िया बा भाई! अब हम भोजपुरी मिक्स स्टाइल में बतियाइब, का हाल बा?"
+                updatedCfg.speakingLanguageStyle == com.example.ai.SpeakingStylePreset.HARYANVI.key ->
+                    "घणा बढ़िया भाई! इब तेरे ते देसी हरियाणवी अंदाज में बात करूँगा।"
+                updatedCfg.speakingLanguageStyle == com.example.ai.SpeakingStylePreset.PUNJABI_MIX.key ->
+                    "वधिया वीरे! हुण त्वाडे नाल पंजाबी टच विच गल्ल करांगे।"
+                updatedCfg.speakingLanguageStyle == com.example.ai.SpeakingStylePreset.BAMBAIYA.key ->
+                    "एकदम झकास भिड़ू! अब अपुन एकदम बंबईया स्टाइल में बोलेगा।"
+                updatedCfg.speakingLanguageStyle == com.example.ai.SpeakingStylePreset.MARATHI_MIX.key ->
+                    "एकदम भारी भावा! आता आपण मराठी टचमध्ये बोलूया।"
+                else -> "सीख लिया यार! अब मैं तुम्हारी सिखाई हुई लोकल भाषा और स्टाइल में ही बात करूँगा।"
+            }
+            OrbStateBus.setSituation(SituationMood.SALUTE, detail = "Style learned")
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = reply, emoji = "🗣️"))
+            voiceOut.enqueueSentence(reply)
+        }
     }
 
     fun handleUserInput(rawText: String) {
@@ -349,8 +416,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     startWatchAndLearnTraining(fast.taskHint)
                     return@launch
                 }
-                FastIntentResult.StopAndSaveTraining -> {
-                    stopAndSaveTraining("", "")
+                is FastIntentResult.StopAndSaveTraining -> {
+                    stopAndSaveTraining(fast.taskNameHint, "")
+                    return@launch
+                }
+                is FastIntentResult.TeachSpeakingStyle -> {
+                    applyTaughtSpeakingStyle(fast.presetKey, fast.customRule, fast.isReset)
                     return@launch
                 }
                 is FastIntentResult.ReplayTrainedTask -> {

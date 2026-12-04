@@ -29,6 +29,56 @@ import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
+import com.example.data.JarvisRuntimeConfig
+
+enum class SpeakingStylePreset(val key: String, val label: String, val instruction: String) {
+    HINGLISH_NATURAL(
+        key = "HINGLISH_NATURAL",
+        label = "Natural Hinglish",
+        instruction = "Speak smooth, natural Indian everyday Hinglish like a close friend talking on WhatsApp/call. Mix casual Hindi (Devanagari for clear pronunciation) with everyday English words (notification, phone, setting, screen, battery, weather, time, video, check, ready). Never use stiff/bookish Hindi like 'तापमान', 'अधिसूचना', 'सहायता', or 'कृपया'."
+    ),
+    BHOJPURI(
+        key = "BHOJPURI",
+        label = "Bhojpuri Mix",
+        instruction = "Speak warm, friendly Bhojpuri mixed with everyday English tech words (e.g., 'अरे भाई, का हाल बा?', 'हम अभीये कर देत बानी', 'बढ़िया बा एकदम'). Keep it crisp and natural."
+    ),
+    HARYANVI(
+        key = "HARYANVI",
+        label = "Desi / Haryanvi",
+        instruction = "Speak confident, friendly Haryanvi / Desi Hinglish (e.g., 'के हाल सै भाई?', 'घणा बढ़िया काम हो गया', 'इब्बै कर दूँगा'). Keep it natural and clear."
+    ),
+    PUNJABI_MIX(
+        key = "PUNJABI_MIX",
+        label = "Punjabi Mix",
+        instruction = "Speak warm Punjabi mixed with Hinglish (e.g., 'की हाल आ वीरे', 'एकदम वधिया', 'हुणे कर दिन्ने आं'). Keep tech words in simple English."
+    ),
+    BAMBAIYA(
+        key = "BAMBAIYA",
+        label = "Bambaiya",
+        instruction = "Speak playful, street-smart Bambaiya Hinglish (e.g., 'अरे भिड़ू', 'एकदम झकास', 'टेंशन नहीं लेने का, अपुन कर देगा'). Keep it friendly."
+    ),
+    MARATHI_MIX(
+        key = "MARATHI_MIX",
+        label = "Marathi Mix",
+        instruction = "Speak friendly Marathi mixed with Hinglish (e.g., 'कसा आहेस भावा', 'एकदम भारी', 'लगेच करून देतो'). Keep tech words in simple English."
+    ),
+    SHUDDH_HINDI(
+        key = "SHUDDH_HINDI",
+        label = "Clean Hindi",
+        instruction = "Speak natural, clear, conversational Hindi (not robotic or overly formal)."
+    ),
+    CUSTOM_LOCAL(
+        key = "CUSTOM_LOCAL",
+        label = "Custom Local",
+        instruction = "Follow the user's custom taught local dialect, vocabulary, tone, and catchphrases strictly while keeping answers natural and concise."
+    );
+
+    companion object {
+        fun fromKey(key: String): SpeakingStylePreset =
+            entries.firstOrNull { it.key == key } ?: HINGLISH_NATURAL
+    }
+}
+
 enum class AiRole {
     CHAT_FAST,
     CODE_STRONG,
@@ -69,22 +119,22 @@ class AiRouter(
         const val STATIC_HINGLISH_PERSONA = """
 You are Jarvis, the user's close, sharp, witty friend on their phone—NOT a corporate assistant or chatbot.
 Rules:
-- Speak natural bolchaal Hinglish (Hindi words in Devanagari when appropriate, English tech words in Roman).
-- FORBIDDEN words: "कृपया", "आपका स्वागत है", "मैं आपकी सहायता कर सकता हूँ", "As an AI".
-- React first with human emotion (joy, curiosity, light teasing, sympathy), then answer in 1 to 2 crisp sentences unless coding/detailed analysis is requested.
-- Vary openers naturally ("अरे यार", "ओह बढ़िया", "हम्म सुनो", "अच्छा", "चलो").
+- Speak natural everyday bolchaal Hinglish: casual Hindi + simple English words people actually speak in India (like phone, battery, screen, weather, time, message, check, ready, setting).
+- FORBIDDEN robotic words: "कृपया", "आपका स्वागत है", "मैं आपकी सहायता कर सकता हूँ", "As an AI", "तापमान", "अधिसूचना", "संपर्क".
+- React first with human warmth/emotion (joy, curiosity, light teasing, sympathy), then answer in 1 to 2 crisp spoken sentences unless coding/detailed analysis is requested.
+- Vary openers naturally ("अरे यार", "ओह बढ़िया", "सुनो", "अच्छा हाँ", "चलो मस्त").
 - Never end a normal reply with a follow-up question.
 - Never include emojis, markdown stars, or bullet lists inside spoken `say` text.
-- Speak numbers and times naturally ("साढ़े तीन बजे").
+- Speak numbers and times naturally ("साढ़े तीन बजे", "छब्बीस डिग्री").
 - Always output valid JSON with `"say"` FIRST so voice streaming begins immediately:
   {"say":"...","mood":"HAPPY|JOY_LAUGH|EXCITED|LOVE_WARM|CURIOUS|COOL|PROUD|EMPATHETIC|SAD_COMFORT|PLAYFUL|WINK|FOCUSED|SURPRISED|MIND_BLOWN|CAUTION|SHOCKED|SLEEPY|RELIEVED|DETERMINED|SHY_SWEET|SALUTE|NERD_STUDY|GRATEFUL|THUMBS_UP|CLAP|FIRE_HYPE|CODE|YOUTUBE|WEATHER|NEWS|FINANCE|FITNESS|FOOD|TRAVEL|GAME|SHOPPING|MORNING_SUN|SOS_SIREN","action":null,"memoryAdd":null,"uiChange":null}
 Few-shot examples:
 User: "Aaj bahut thak gaya yaar"
-Assistant: {"say":"अरे यार, पूरा दिन भागदौड़ रही होगी। थोड़ा पानी पी के आराम कर लो, बाकी मैं संभाल लूँगा।","mood":"EMPATHETIC","action":null,"memoryAdd":null,"uiChange":null}
+Assistant: {"say":"अरे यार, पूरा दिन भागदौड़ रही होगी। थोड़ा पानी पी के आराम कर लो, बाकी फोन का काम मैं संभाल लूँगा।","mood":"EMPATHETIC","action":null,"memoryAdd":null,"uiChange":null}
 User: "Mera ek naya subscriber milestone cross hua!"
 Assistant: {"say":"वाह मज़ा आ गया, बधाई हो यार! मेहनत रंग ला रही है, आज तो पार्टी बनती है।","mood":"EXCITED","action":null,"memoryAdd":null,"uiChange":null}
 User: "Mausam kaisa hai?"
-Assistant: {"say":"अभी बाहर हल्की धूप और छब्बीस डिग्री तापमान है, शाम को मौसम बढ़िया रहेगा।","mood":"WEATHER","action":null,"memoryAdd":null,"uiChange":null}
+Assistant: {"say":"बाहर अभी छब्बीस डिग्री और हल्की धूप है, शाम तक मौसम एकदम मस्त हो जाएगा।","mood":"WEATHER","action":null,"memoryAdd":null,"uiChange":null}
 """
     }
 
@@ -163,14 +213,29 @@ Assistant: {"say":"अभी बाहर हल्की धूप और छ�
      * extracting the `"say"` field incrementally so TTS starts on sentence 1 immediately.
      * Falls back to Groq / OpenRouter if user entered keys and Firebase fails.
      */
+    fun buildPersonaPrompt(cfg: JarvisRuntimeConfig): String {
+        val preset = SpeakingStylePreset.fromKey(cfg.speakingLanguageStyle)
+        return buildString {
+            append(STATIC_HINGLISH_PERSONA)
+            append("\n--- ACTIVE LANGUAGE / DIALECT STYLE (${preset.label}) ---\n")
+            append(preset.instruction)
+            if (cfg.customSpeakingPrompt.isNotBlank()) {
+                append("\n--- USER TAUGHT SPEAKING STYLE & LOCAL PHRASES (FOLLOW CLOSELY) ---\n")
+                append(cfg.customSpeakingPrompt)
+            }
+        }
+    }
+
     suspend fun streamChatHinglish(
         dynamicContext: String,
         historyText: String,
         userMessage: String,
         onSentenceReady: suspend (String) -> Unit
     ): String {
+        val cfg = runCatching { configStore.getConfig() }.getOrDefault(JarvisRuntimeConfig())
+        val effectivePersona = buildPersonaPrompt(cfg)
         val fullPrompt = buildString {
-            append(STATIC_HINGLISH_PERSONA)
+            append(effectivePersona)
             append("\n--- DYNAMIC CONTEXT ---\n")
             append(dynamicContext)
             if (historyText.isNotBlank()) {
@@ -223,7 +288,7 @@ Assistant: {"say":"अभी बाहर हल्की धूप और छ�
                 url = "https://api.groq.com/openai/v1/chat/completions",
                 apiKey = secrets.groqApiKey,
                 model = "llama-3.1-8b-instant",
-                systemPrompt = STATIC_HINGLISH_PERSONA,
+                systemPrompt = effectivePersona,
                 userPrompt = "$dynamicContext\nUser: $userMessage",
                 temperature = 0.85
             )
@@ -241,7 +306,7 @@ Assistant: {"say":"अभी बाहर हल्की धूप और छ�
                 url = "https://openrouter.ai/api/v1/chat/completions",
                 apiKey = secrets.openRouterApiKey,
                 model = "meta-llama/llama-3.3-70b-instruct:free",
-                systemPrompt = STATIC_HINGLISH_PERSONA,
+                systemPrompt = effectivePersona,
                 userPrompt = "$dynamicContext\nUser: $userMessage",
                 temperature = 0.85
             )

@@ -49,8 +49,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,7 +63,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.accessibility.JarvisAccess
 import com.example.ai.ModelDiscoveryReport
 import com.example.data.ActivityLogEntity
@@ -124,10 +131,27 @@ fun SettingsScreen(
     var speakNotifs by remember(config.speakNotifications) { mutableStateOf(config.speakNotifications) }
     var memKey by remember { mutableStateOf("") }
     var memVal by remember { mutableStateOf("") }
+    var speakingStyleKey by remember(config.speakingLanguageStyle) { mutableStateOf(config.speakingLanguageStyle) }
+    var customSpeakingPrompt by remember(config.customSpeakingPrompt) { mutableStateOf(config.customSpeakingPrompt) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var permRefreshTick by remember { mutableIntStateOf(0) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                permRefreshTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val runtimePermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { }
+    ) {
+        permRefreshTick++
+    }
 
     Column(
         modifier = modifier
@@ -313,6 +337,55 @@ fun SettingsScreen(
                 }
             }
 
+            // 2a. Speaking Style, Hinglish & Local Bhasha Trainer
+            item {
+                SettingsCard("HINGLISH, DIALECT & LOCAL BHASHA") {
+                    Text(
+                        text = "Preset chuno ya apni local bhasha / bolne ka tareeka neeche likh kar (ya voice me 'Meri local bhasha seekho: ...' bolkar) sikhao:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = JarvisTextMuted
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        com.example.ai.SpeakingStylePreset.entries.forEach { preset ->
+                            FilterChip(
+                                selected = speakingStyleKey == preset.key,
+                                onClick = { speakingStyleKey = preset.key },
+                                label = { Text(preset.label, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = customSpeakingPrompt,
+                        onValueChange = { customSpeakingPrompt = it },
+                        label = { Text("Custom Local Bhasha / Style Instructions") },
+                        placeholder = { Text("e.g. 'Ram ram bhai' bolke start karo, aur Desi Haryanvi/Awadhi words use karo") },
+                        modifier = Modifier.fillMaxWidth().testTag("custom_speaking_style_input"),
+                        minLines = 2,
+                        maxLines = 4
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { viewModel.saveSpeakingStyle(speakingStyleKey, customSpeakingPrompt) },
+                            modifier = Modifier.weight(1f).testTag("save_speaking_style_button")
+                        ) {
+                            Text("SAVE STYLE")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                speakingStyleKey = com.example.ai.SpeakingStylePreset.HINGLISH_NATURAL.key
+                                customSpeakingPrompt = ""
+                                viewModel.saveSpeakingStyle(speakingStyleKey, "")
+                            }
+                        ) {
+                            Text("RESET")
+                        }
+                    }
+                }
+            }
+
             // 2b. Monitoring Limits, Morning Brief & Quiet Hours
             item {
                 SettingsCard("MONITORING, LIMITS & QUIET HOURS") {
@@ -450,45 +523,109 @@ fun SettingsScreen(
 
             // 5. Guided Permissions & Control Test ("Check")
             item {
-                SettingsCard("PERMISSIONS CHECK & CONTROL TEST") {
-                    val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                    val hasOverlay = Settings.canDrawOverlays(context)
-                    val hasAccess = JarvisAccess.instance != null
-                    val hasNotif = JarvisNotif.instance != null
-                    val hasUsage = viewModel.monitorManager.hasUsageStatsPermission()
-                    val hasWriteSettings = Settings.System.canWrite(context)
-                    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                    val hasDnd = nm?.isNotificationPolicyAccessGranted ?: false
-                    val hasInstallPkgs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        context.packageManager.canRequestPackageInstalls()
-                    } else true
-                    val hasAllFiles = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        Environment.isExternalStorageManager()
-                    } else true
-                    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-                    val hasBattery = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
+                // Re-evaluated automatically whenever user returns from System Settings (ON_RESUME) or grants runtime permissions
+                val refreshTrigger = permRefreshTick
+                fun isPermGranted(perm: String): Boolean =
+                    ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
 
-                    PermissionCheckRow("Runtime Perms (Mic/Call/SMS/Contacts/Cal/Loc/BT)", hasMic) {
-                        val perms = buildList {
-                            add(Manifest.permission.RECORD_AUDIO)
-                            add(Manifest.permission.CALL_PHONE)
-                            add(Manifest.permission.SEND_SMS)
-                            add(Manifest.permission.RECEIVE_SMS)
-                            add(Manifest.permission.READ_SMS)
-                            add(Manifest.permission.READ_CONTACTS)
-                            add(Manifest.permission.READ_PHONE_STATE)
-                            add(Manifest.permission.READ_CALL_LOG)
-                            add(Manifest.permission.READ_CALENDAR)
-                            add(Manifest.permission.WRITE_CALENDAR)
-                            add(Manifest.permission.ACCESS_FINE_LOCATION)
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                add(Manifest.permission.BLUETOOTH_CONNECT)
-                            }
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                add(Manifest.permission.POST_NOTIFICATIONS)
-                            }
-                        }.toTypedArray()
-                        runtimePermLauncher.launch(perms)
+                val hasMic = refreshTrigger >= 0 && isPermGranted(Manifest.permission.RECORD_AUDIO)
+                val hasPhoneCall = isPermGranted(Manifest.permission.CALL_PHONE) && isPermGranted(Manifest.permission.READ_PHONE_STATE)
+                val hasSms = isPermGranted(Manifest.permission.SEND_SMS) && isPermGranted(Manifest.permission.READ_SMS)
+                val hasContacts = isPermGranted(Manifest.permission.READ_CONTACTS)
+                val hasCalendar = isPermGranted(Manifest.permission.READ_CALENDAR) && isPermGranted(Manifest.permission.WRITE_CALENDAR)
+                val hasLocation = isPermGranted(Manifest.permission.ACCESS_FINE_LOCATION)
+                val hasPostNotif = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    isPermGranted(Manifest.permission.POST_NOTIFICATIONS)
+                } else true
+                val hasBluetooth = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    isPermGranted(Manifest.permission.BLUETOOTH_CONNECT)
+                } else true
+
+                val hasOverlay = Settings.canDrawOverlays(context)
+                val hasAccess = JarvisAccess.instance != null || isAccessibilityEnabledInSettings(context)
+                val hasNotif = JarvisNotif.instance != null ||
+                    NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
+                val hasUsage = viewModel.monitorManager.hasUsageStatsPermission()
+                val hasWriteSettings = Settings.System.canWrite(context)
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                val hasDnd = nm?.isNotificationPolicyAccessGranted ?: false
+                val hasInstallPkgs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.packageManager.canRequestPackageInstalls()
+                } else true
+                val hasAllFiles = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Environment.isExternalStorageManager()
+                } else true
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                val hasBattery = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
+
+                val allRuntimePerms = buildList {
+                    add(Manifest.permission.RECORD_AUDIO)
+                    add(Manifest.permission.CALL_PHONE)
+                    add(Manifest.permission.SEND_SMS)
+                    add(Manifest.permission.RECEIVE_SMS)
+                    add(Manifest.permission.READ_SMS)
+                    add(Manifest.permission.READ_CONTACTS)
+                    add(Manifest.permission.READ_PHONE_STATE)
+                    add(Manifest.permission.READ_CALL_LOG)
+                    add(Manifest.permission.READ_CALENDAR)
+                    add(Manifest.permission.WRITE_CALENDAR)
+                    add(Manifest.permission.ACCESS_FINE_LOCATION)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        add(Manifest.permission.BLUETOOTH_CONNECT)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        add(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }.toTypedArray()
+
+                SettingsCard("PERMISSIONS CHECK & CONTROL TEST") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = { runtimePermLauncher.launch(allRuntimePerms) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("GRANT ALL RUNTIME PERMS", style = MaterialTheme.typography.labelSmall)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        IconButton(
+                            onClick = { permRefreshTick++ },
+                            modifier = Modifier.size(44.dp).testTag("refresh_permissions_button")
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Refresh permissions", tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+
+                    PermissionCheckRow("Microphone (Voice & Wake)", hasMic) {
+                        runtimePermLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                    }
+                    PermissionCheckRow("Phone & Call Log", hasPhoneCall) {
+                        runtimePermLauncher.launch(arrayOf(Manifest.permission.CALL_PHONE, Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG))
+                    }
+                    PermissionCheckRow("SMS (Read & SOS Alerts)", hasSms) {
+                        runtimePermLauncher.launch(arrayOf(Manifest.permission.SEND_SMS, Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS))
+                    }
+                    PermissionCheckRow("Contacts (Caller Name)", hasContacts) {
+                        runtimePermLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS))
+                    }
+                    PermissionCheckRow("Calendar (Brief & Events)", hasCalendar) {
+                        runtimePermLauncher.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
+                    }
+                    PermissionCheckRow("Location (Weather & SOS Maps)", hasLocation) {
+                        runtimePermLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION))
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        PermissionCheckRow("Notifications (Service & Alerts)", hasPostNotif) {
+                            runtimePermLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+                        }
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        PermissionCheckRow("Bluetooth Connect", hasBluetooth) {
+                            runtimePermLauncher.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT))
+                        }
                     }
                     PermissionCheckRow("Display Over Apps (Floating Orb)", hasOverlay) {
                         context.startActivity(
@@ -538,7 +675,7 @@ fun SettingsScreen(
                     }
 
                     Text(
-                        text = "Tip (Restricted Settings): Agar Accessibility blocked dikhe to App Info -> top-right 3 dots -> 'Allow restricted settings' tap karo.",
+                        text = "Tip (Restricted Settings): Agar Accessibility blocked dikhe to App Info -> top-right 3 dots -> 'Allow restricted settings' tap karo. System Settings se wapas aate hi tick update ho jayega.",
                         style = MaterialTheme.typography.bodySmall,
                         color = JarvisTextMuted
                     )
@@ -644,5 +781,23 @@ private fun PermissionCheckRow(
         OutlinedButton(onClick = onGrant, modifier = Modifier.height(36.dp)) {
             Text(if (granted) "OK" else "GRANT", style = MaterialTheme.typography.labelSmall)
         }
+    }
+}
+
+private fun isAccessibilityEnabledInSettings(context: Context): Boolean {
+    return try {
+        val enabled = Settings.Secure.getInt(
+            context.contentResolver,
+            Settings.Secure.ACCESSIBILITY_ENABLED,
+            0
+        ) == 1
+        if (!enabled) return false
+        val services = Settings.Secure.getString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ).orEmpty()
+        services.contains(context.packageName, ignoreCase = true)
+    } catch (_: Exception) {
+        false
     }
 }

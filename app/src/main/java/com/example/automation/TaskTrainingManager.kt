@@ -122,7 +122,13 @@ object TaskTrainingManager {
             }
         }
         val finalTriggers = triggerPhrases.ifBlank {
-            finalName.lowercase()
+            buildList {
+                add(finalName.lowercase())
+                val appLower = primaryAppStep?.appLabel?.lowercase().orEmpty()
+                if (appLower.isNotBlank() && !finalName.lowercase().contains(appLower)) {
+                    add("$appLower task")
+                }
+            }.distinct().joinToString(", ")
         }
         val array = JSONArray().apply { steps.forEach { put(it.toJson()) } }
         val entity = TrainedTaskEntity(
@@ -159,6 +165,40 @@ object TaskTrainingManager {
         } catch (_: Exception) {
             emptyList()
         }
+    }
+
+    fun parseTrainingVoiceCommand(utterance: String, isCurrentlyRecording: Boolean): Pair<Boolean, String>? {
+        val text = utterance.trim()
+        val lower = text.lowercase()
+
+        val stopTriggers = listOf(
+            "train mode off", "training mode off", "train mode band", "training band",
+            "normal mode", "seekh liya", "stop training", "save task", "ho gaya save", "done training"
+        )
+        if (isCurrentlyRecording && stopTriggers.any { lower.contains(it) }) {
+            var hint = text
+            for (t in stopTriggers) {
+                hint = hint.replace(Regex("(?i)${Regex.escape(t)}"), "")
+            }
+            hint = hint.replace(Regex("(?i)^[:\\s,-]*(karo|kar do|ho gaya|save as|naam)?[:\\s,-]*"), "").trim()
+            return false to hint
+        }
+
+        val startTriggers = listOf(
+            "train mode on", "training mode on", "train mode chalu", "training chalu",
+            "seekhna shuru", "naya task seekho", "task train karo", "watch and learn",
+            "seekho ye", "learn this task", "sikhao", "train mode"
+        )
+        val matchedStart = startTriggers.firstOrNull { lower.contains(it) }
+        if (matchedStart != null && !lower.contains("off") && !lower.contains("band")) {
+            var hint = text
+            for (t in startTriggers) {
+                hint = hint.replace(Regex("(?i)${Regex.escape(t)}"), "")
+            }
+            hint = hint.replace(Regex("(?i)^[:\\s,-]*(karo|kar do|on|mode)?[:\\s,-]*"), "").trim()
+            return true to hint
+        }
+        return null
     }
 
     fun findMatchingTask(utterance: String, tasks: List<TrainedTaskEntity>): TrainedTaskEntity? {
