@@ -253,69 +253,7 @@ fun CreatorAndToolsScreen(
             }
         }
 
-        // 3. Coding Assistant & GitHub Self-Modification
-        item {
-            Card(
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = JarvisSurface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.Code, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text("CODING & GITHUB SELF-MOD", style = MaterialTheme.typography.titleMedium, color = JarvisTextPrimary)
-                    }
-                    OutlinedTextField(
-                        value = codePrompt,
-                        onValueChange = { codePrompt = it },
-                        label = { Text("Code task (copies output to clipboard)") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Button(
-                        onClick = {
-                            if (codePrompt.isNotBlank()) viewModel.handleUserInput("Code likho: $codePrompt")
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("GENERATE CODE")
-                    }
-                    if (lastCode.isNotBlank()) {
-                        Text(lastCode.take(500), style = MaterialTheme.typography.bodySmall, color = JarvisSuccess)
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(
-                        value = githubInstr,
-                        onValueChange = { githubInstr = it },
-                        label = { Text("GitHub Self-Mod change instruction") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { if (githubInstr.isNotBlank()) viewModel.handleUserInput("ye feature jodo: $githubInstr") },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("COMMIT CHANGE")
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                scope.launch {
-                                    githubFeedback = viewModel.githubManager.downloadAndInstallLatestReleaseApk()
-                                        .getOrElse { it.message ?: "Update fail" }
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("UPDATE APK")
-                        }
-                    }
-                    if (githubFeedback.isNotBlank()) {
-                        Text(githubFeedback, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                    }
-                }
-            }
-        }
-
-        // 4. Camera Vision, Device Actions & SAIM File Manager
+        // 3. SAIM File Manager
         item {
             Card(
                 shape = RoundedCornerShape(12.dp),
@@ -325,37 +263,7 @@ fun CreatorAndToolsScreen(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text("CAMERA VISION & DEVICE TOOLS", style = MaterialTheme.typography.titleMedium, color = JarvisTextPrimary)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        Button(
-                            onClick = { viewModel.launchCameraVision() },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Default.CameraAlt, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("CAMERA VISION")
-                        }
-                        OutlinedButton(
-                            onClick = { viewModel.handleUserInput("aaj calendar events") },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("CALENDAR")
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(
-                            onClick = { viewModel.handleUserInput("wallpaper badlo") },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("SET WALLPAPER")
-                        }
-                        OutlinedButton(
-                            onClick = { viewModel.handleUserInput("shortcut pin") },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("PIN SHORTCUT")
-                        }
+                        Text("SAIM DOCUMENT MANAGER", style = MaterialTheme.typography.titleMedium, color = JarvisTextPrimary)
                     }
                     OutlinedTextField(value = fileNameInput, onValueChange = { fileNameInput = it }, label = { Text("SAIM File Name (e.g. script.txt)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = fileContentInput, onValueChange = { fileContentInput = it }, label = { Text("File Note Content") }, modifier = Modifier.fillMaxWidth())

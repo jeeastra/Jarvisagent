@@ -240,9 +240,6 @@ fun SettingsScreen(
 
                     Text("Opacity: ${(overlay.opacity * 100).toInt()}%", style = MaterialTheme.typography.bodySmall, color = JarvisTextMuted)
                     Slider(value = overlay.opacity, onValueChange = { o -> viewModel.updateOverlay { it.copy(opacity = o) } }, valueRange = 0.2f..1.0f)
-
-                    Text("App Accent Hue: ${overlay.hueDegrees.toInt()}°", style = MaterialTheme.typography.bodySmall, color = JarvisTextMuted)
-                    Slider(value = overlay.hueDegrees, onValueChange = { h -> viewModel.updateOverlay { it.copy(hueDegrees = h) } }, valueRange = 0f..360f)
                 }
             }
 
@@ -541,9 +538,9 @@ fun SettingsScreen(
                 }
             }
 
-            // 4. YouTube OAuth, Meta & GitHub Self-Mod Keys
+            // 4. YouTube OAuth & Meta Setup
             item {
-                SettingsCard("YOUTUBE, META & GITHUB SETUP") {
+                SettingsCard("YOUTUBE & META SETUP") {
                     Text(
                         text = "YouTube Guide: Google Cloud -> Enable YouTube Data API v3 & Analytics API -> OAuth Consent Production -> Desktop App Client -> Redirect http://127.0.0.1:8765",
                         style = MaterialTheme.typography.bodySmall,
@@ -554,14 +551,6 @@ fun SettingsScreen(
                     OutlinedTextField(value = ytApiKey, onValueChange = { ytApiKey = it }, label = { Text("YouTube Data API Key") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                     OutlinedTextField(value = metaToken, onValueChange = { metaToken = it }, label = { Text("Meta Graph API Access Token (IG/FB)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                     OutlinedTextField(value = metaAccountId, onValueChange = { metaAccountId = it }, label = { Text("Meta IG/FB Business Account ID") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    OutlinedTextField(value = ghPat, onValueChange = { ghPat = it }, label = { Text("GitHub PAT (contents R/W + actions R)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    OutlinedTextField(value = ghRepo, onValueChange = { ghRepo = it }, label = { Text("GitHub owner/repo") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    OutlinedTextField(value = ghBranch, onValueChange = { ghBranch = it }, label = { Text("Default Branch") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Commit straight to main", style = MaterialTheme.typography.bodySmall, color = JarvisTextPrimary)
-                        Switch(checked = ghDirectMain, onCheckedChange = { ghDirectMain = it })
-                    }
 
                     Button(
                         onClick = {
@@ -572,16 +561,12 @@ fun SettingsScreen(
                                     youtubeApiKey = ytApiKey,
                                     metaAccessToken = metaToken,
                                     metaAccountId = metaAccountId,
-                                    githubPat = ghPat,
                                     safetyPin = safetyPin
                                 )
                             }
                             scope.launch {
                                 viewModel.configStore.updateConfig {
                                     it.copy(
-                                        githubOwnerRepo = ghRepo.trim(),
-                                        githubBranch = ghBranch.trim().ifBlank { "main" },
-                                        githubDirectToMain = ghDirectMain,
                                         sosTrustedContacts = sosContacts
                                     )
                                 }
@@ -724,14 +709,6 @@ fun SettingsScreen(
                             Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         )
-                    }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        PermissionCheckRow("Install Unknown Apps (APK Self-Update)", hasInstallPkgs) {
-                            context.startActivity(
-                                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            )
-                        }
                     }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         PermissionCheckRow("All-Files Access (Shared Storage)", hasAllFiles) {

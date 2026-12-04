@@ -402,17 +402,59 @@ class JarvisAccess : AccessibilityService() {
 
     suspend fun launchAppWithFallback(appQuery: String): Boolean {
         wakeScreenIfNeeded()
+        val queryLower = appQuery.lowercase().trim()
+        val cleanQuery = queryLower
+            .replace(Regex("(?i)\\b(kholo|open|chalao|app|please)\\b"), "")
+            .trim()
+
+        val knownPackages = mapOf(
+            "whatsapp" to "com.whatsapp",
+            "pinterest" to "com.pinterest",
+            "instagram" to "com.instagram.android",
+            "youtube" to "com.google.android.youtube",
+            "telegram" to "org.telegram.messenger",
+            "spotify" to "com.spotify.music",
+            "chrome" to "com.android.chrome",
+            "gmail" to "com.google.android.gm",
+            "maps" to "com.google.android.apps.maps",
+            "camera" to "com.android.camera",
+            "settings" to "com.android.settings",
+            "phone" to "com.google.android.dialer",
+            "messages" to "com.google.android.apps.messaging",
+            "facebook" to "com.facebook.katana",
+            "twitter" to "com.twitter.android",
+            "X" to "com.twitter.android",
+            "snapchat" to "com.snapchat.android"
+        )
+
+        val directPkg = knownPackages.entries.firstOrNull { (k, _) ->
+            cleanQuery.contains(k) || k.contains(cleanQuery)
+        }?.value
+
         val pm = packageManager
+        if (directPkg != null) {
+            val intent = pm.getLaunchIntentForPackage(directPkg)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            }
+            if (intent != null) {
+                try {
+                    startActivity(intent)
+                    delay(550L)
+                    if (refreshScreenTree().packageName == directPkg) return true
+                } catch (_: Exception) {
+                }
+            }
+        }
+
         val intent = Intent(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LAUNCHER) }
         val apps = pm.queryIntentActivities(intent, PackageManager.MATCH_ALL)
         val match = apps.firstOrNull {
-            val label = it.loadLabel(pm).toString()
-            label.equals(appQuery, ignoreCase = true) ||
-                it.activityInfo.packageName.equals(appQuery, ignoreCase = true)
+            val label = it.loadLabel(pm).toString().lowercase()
+            label == cleanQuery || label == queryLower ||
+                it.activityInfo.packageName.lowercase().contains(cleanQuery)
         } ?: apps.firstOrNull {
-            val label = it.loadLabel(pm).toString()
-            label.contains(appQuery, ignoreCase = true) ||
-                it.activityInfo.packageName.contains(appQuery, ignoreCase = true)
+            val label = it.loadLabel(pm).toString().lowercase()
+            label.contains(cleanQuery) || cleanQuery.contains(label)
         } ?: return false
 
         val targetPkg = match.activityInfo.packageName
@@ -434,7 +476,7 @@ class JarvisAccess : AccessibilityService() {
         delay(350L)
         val homeState = refreshScreenTree()
         val iconNode = homeState.nodes.firstOrNull {
-            it.label.contains(targetLabel, ignoreCase = true)
+            it.label.contains(targetLabel, ignoreCase = true) || it.label.contains(cleanQuery, ignoreCase = true)
         }
         if (iconNode != null && tapNode(iconNode.index)) {
             delay(450L)
@@ -445,7 +487,7 @@ class JarvisAccess : AccessibilityService() {
         delay(350L)
         val drawerState = refreshScreenTree()
         val drawerMatch = drawerState.nodes.firstOrNull {
-            it.label.contains(targetLabel, ignoreCase = true)
+            it.label.contains(targetLabel, ignoreCase = true) || it.label.contains(cleanQuery, ignoreCase = true)
         }
         return if (drawerMatch != null) tapNode(drawerMatch.index) else false
     }

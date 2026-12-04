@@ -1466,7 +1466,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     configStore.updateConfig {
                         it.copy(
                             ownerVoiceEnrolled = true,
-                            speakerGuardEnabled = true
+                            speakerGuardEnabled = false
                         )
                     }
                     OrbStateBus.setActiveSpeaker(SpeakerIdentity.OWNER, 1f)
