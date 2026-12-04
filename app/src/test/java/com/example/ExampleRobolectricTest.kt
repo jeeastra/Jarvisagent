@@ -50,4 +50,54 @@ class ExampleRobolectricTest {
     assert(guestPrompt.contains("APPROVED GUEST"))
     assert(!guestPrompt.contains("Always call me Boss"))
   }
+
+  @Test
+  fun `saimEyesRenderer renders complete video1 wake intro and smooth expression transitions`() {
+    val renderer = com.example.orb.SaimEyesRenderer()
+    val bmp = android.graphics.Bitmap.createBitmap(320, 320, android.graphics.Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(bmp)
+
+    // Exercise all 7 phases of Video-1 intro (0.0s .. 2.45s)
+    val wakeSnap = com.example.orb.OrbSnapshot(
+      runState = com.example.orb.JarvisRunState.WAKE,
+      situation = com.example.orb.SituationMood.WAKE,
+      wakeSequenceId = 2L
+    )
+    for (step in 0..25) {
+      val t = step * 0.10f
+      renderer.draw(canvas, 320f, 320f, t, wakeSnap, audioLevel = 0.3f, isOverlay = false)
+      if (t >= 2.15f) {
+        // Inner background near top-left of the square should remain dark, never flood white
+        val cornerPx = bmp.getPixel(56, 56)
+        val r = android.graphics.Color.red(cornerPx)
+        val g = android.graphics.Color.green(cornerPx)
+        val b = android.graphics.Color.blue(cornerPx)
+        org.junit.Assert.assertTrue(
+          "Expected dark corner pixel at t=$t, got ARGB=0x${Integer.toHexString(cornerPx)} (r=$r,g=$g,b=$b)",
+          r < 48 && g < 48 && b < 48
+        )
+      }
+    }
+
+    // Exercise smooth transitions between top visuals and eye poses
+    val states = listOf(
+      com.example.orb.OrbSnapshot(runState = com.example.orb.JarvisRunState.LISTENING, situation = com.example.orb.SituationMood.LISTENING, wakeSequenceId = 2L),
+      com.example.orb.OrbSnapshot(runState = com.example.orb.JarvisRunState.THINKING, situation = com.example.orb.SituationMood.THINKING, wakeSequenceId = 2L),
+      com.example.orb.OrbSnapshot(runState = com.example.orb.JarvisRunState.SPEAKING, situation = com.example.orb.SituationMood.MUSIC, wakeSequenceId = 2L),
+      com.example.orb.OrbSnapshot(runState = com.example.orb.JarvisRunState.IDLE, situation = com.example.orb.SituationMood.SUCCESS, wakeSequenceId = 2L)
+    )
+    var t = 2.60f
+    for (snap in states) {
+      for (f in 0..10) {
+        t += 0.03f
+        renderer.draw(canvas, 320f, 320f, t, snap, audioLevel = 0.6f, isOverlay = true)
+      }
+    }
+    val finalPx = bmp.getPixel(56, 56)
+    org.junit.Assert.assertTrue(
+      "Expected dark corner pixel at end, got ARGB=0x${Integer.toHexString(finalPx)}",
+      android.graphics.Color.red(finalPx) < 48
+    )
+    bmp.recycle()
+  }
 }

@@ -226,6 +226,6 @@ private class JarvisFloatingOrbView(context: Context) : View(context) {
             pulseSpeed = settings.pulseSpeed,
             isOverlay = true
         )
-        postInvalidateDelayed(28L)
+        postInvalidateOnAnimation()
     }
 }

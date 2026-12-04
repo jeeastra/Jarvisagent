@@ -30,7 +30,6 @@ fun JarvisOrbCanvas(
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     LaunchedEffect(lifecycleOwner) {
         var lastNs = 0L
-        var accumDt = 0f
         while (true) {
             if (!lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
                 lastNs = 0L
@@ -39,12 +38,8 @@ fun JarvisOrbCanvas(
             }
             withFrameNanos { frameNs ->
                 if (lastNs != 0L) {
-                    val dt = ((frameNs - lastNs) / 1_000_000_000f).coerceIn(0f, 0.06f)
-                    accumDt += dt
-                    if (accumDt >= 0.024f) {
-                        timeSecState.floatValue += accumDt
-                        accumDt = 0f
-                    }
+                    val dt = ((frameNs - lastNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    timeSecState.floatValue += dt
                 }
                 lastNs = frameNs
             }
