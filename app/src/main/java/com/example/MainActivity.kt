@@ -197,11 +197,18 @@ fun JarvisRootShell(viewModel: JarvisViewModel) {
                     title = {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Text(
-                                text = config.title,
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                            Column {
+                                Text(
+                                    text = config.title,
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "System for Automated Interface Management",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = JarvisTextMuted
+                                )
+                            }
                         }
                     },
                     actions = {
@@ -351,7 +358,6 @@ fun JarvisRootShell(viewModel: JarvisViewModel) {
                             val trainedTasks by viewModel.trainedTasks.collectAsStateWithLifecycle()
                             val liveScreen by viewModel.liveScreen.collectAsStateWithLifecycle()
                             val phoneHealth by viewModel.phoneHealth.collectAsStateWithLifecycle()
-                            val notifications by viewModel.activeNotifications.collectAsStateWithLifecycle()
                             val triggers by viewModel.triggers.collectAsStateWithLifecycle()
                             TrainAndMonitorScreen(
                                 isTraining = isTraining,
@@ -359,7 +365,6 @@ fun JarvisRootShell(viewModel: JarvisViewModel) {
                                 trainedTasks = trainedTasks,
                                 liveScreen = liveScreen,
                                 phoneHealth = phoneHealth,
-                                notifications = notifications,
                                 triggers = triggers,
                                 onStartTraining = { viewModel.startWatchAndLearnTraining(it) },
                                 onSaveTraining = { name, trig -> viewModel.stopAndSaveTraining(name, trig) },
@@ -367,28 +372,17 @@ fun JarvisRootShell(viewModel: JarvisViewModel) {
                                 onReplayTask = { viewModel.replayTrainedTask(it) },
                                 onDeleteTask = { viewModel.deleteTrainedTask(it) },
                                 onAddTrigger = { ev, match, say -> viewModel.addTriggerRule(ev, match, say) },
-                                onToggleTrigger = { id, en -> viewModel.toggleTriggerRule(id, en) },
-                                onReadNotifications = { viewModel.handleUserInput("Notifications padho") }
+                                onToggleTrigger = { id, en -> viewModel.toggleTriggerRule(id, en) }
                             )
                         }
                         else -> {
                             val youtubeReport by viewModel.youtubeReport.collectAsStateWithLifecycle()
-                            val creatorOutput by viewModel.creatorOutput.collectAsStateWithLifecycle()
                             val lastCode by viewModel.lastGeneratedCode.collectAsStateWithLifecycle()
-                            val reminders by viewModel.reminders.collectAsStateWithLifecycle()
-                            val todos by viewModel.todos.collectAsStateWithLifecycle()
-                            val diary by viewModel.diaryEntries.collectAsStateWithLifecycle()
-                            val expenses by viewModel.expenses.collectAsStateWithLifecycle()
                             CreatorAndToolsScreen(
                                 viewModel = viewModel,
                                 config = config,
                                 youtubeReport = youtubeReport,
-                                creatorOutput = creatorOutput,
-                                lastCode = lastCode,
-                                reminders = reminders,
-                                todos = todos,
-                                diaryEntries = diary,
-                                expenses = expenses
+                                lastCode = lastCode
                             )
                         }
                     }

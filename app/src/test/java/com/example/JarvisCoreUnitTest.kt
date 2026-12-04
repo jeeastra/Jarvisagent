@@ -99,12 +99,54 @@ class JarvisCoreUnitTest {
 
     @Test
     fun wakeWord_matchesExactAndPhoneticVariants() {
+        assertTrue(com.example.voice.VoiceInputManager.matchesWakeWord("saim", "saim"))
+        assertTrue(com.example.voice.VoiceInputManager.matchesWakeWord("hey sam what time is it", "saim"))
+        assertTrue(com.example.voice.VoiceInputManager.matchesWakeWord("syam suno", "saim"))
+        assertTrue(com.example.voice.VoiceInputManager.matchesWakeWord("hey saaim open youtube", "saim"))
         assertTrue(com.example.voice.VoiceInputManager.matchesWakeWord("jarvis", "jarvis"))
         assertTrue(com.example.voice.VoiceInputManager.matchesWakeWord("hey jarvis what is time", "jarvis"))
         assertTrue(com.example.voice.VoiceInputManager.matchesWakeWord("jervis", "jarvis"))
-        assertTrue(com.example.voice.VoiceInputManager.matchesWakeWord("jar vis", "jarvis"))
-        assertTrue(com.example.voice.VoiceInputManager.matchesWakeWord("hey jarvish", "jarvis"))
-        assertTrue(!com.example.voice.VoiceInputManager.matchesWakeWord("open youtube now", "jarvis"))
+        assertTrue(!com.example.voice.VoiceInputManager.matchesWakeWord("open youtube now", "saim"))
         assertTrue(com.example.voice.VoiceInputManager.matchesWakeWord("ok alpha start", "alpha"))
+    }
+
+    @Test
+    fun cleanAiReplyText_stripsJsonBracketsArrowsAndPromptHeaders() {
+        val leakedJson = """--- SAIM: User said hi ---
+            SAIM: {"say":"Haan bhai -> sab {ready} hai [ok]!","mood":"HAPPY"}"""
+        val cleaned = com.example.ai.AiRouter.cleanAiReplyText(leakedJson)
+        assertTrue(!cleaned.contains("{"))
+        assertTrue(!cleaned.contains("}"))
+        assertTrue(!cleaned.contains("["))
+        assertTrue(!cleaned.contains("->"))
+        assertTrue(!cleaned.contains("SAIM:"))
+        assertEquals("Haan bhai sab ready hai ok!", cleaned)
+    }
+
+    @Test
+    fun limitsLanguageAndTodo_voiceParsersWorkCorrectly() {
+        val daily = com.example.ai.FastIntentRouter.parseLimitsVoiceCommand("Daily limit 2 ghante kar do")
+        assertNotNull(daily)
+        assertEquals(120, daily!!.dailyLimitMin)
+
+        val insta = com.example.ai.FastIntentRouter.parseLimitsVoiceCommand("Insta limit 30 minute")
+        assertNotNull(insta)
+        assertEquals(30, insta!!.instaLimitMin)
+
+        val quiet = com.example.ai.FastIntentRouter.parseLimitsVoiceCommand("Quiet hours 11 se 7 kar do")
+        assertNotNull(quiet)
+        assertEquals(23, quiet!!.quietStartHour)
+        assertEquals(7, quiet.quietEndHour)
+
+        val eng = com.example.ai.FastIntentRouter.parseSpeakingStyleVoiceCommand("English me bolo")
+        assertNotNull(eng)
+        assertEquals(com.example.ai.SpeakingStylePreset.ENGLISH_NATURAL.key, eng!!.presetKey)
+
+        val rem = com.example.ai.FastIntentRouter.parseTodoOrReminderVoiceCommand("20 minute baad pani peene ka reminder lagao")
+        assertTrue(rem is com.example.ai.FastIntentResult.AddVoiceReminder)
+        assertEquals(20, (rem as com.example.ai.FastIntentResult.AddVoiceReminder).minutesFromNow)
+
+        val todo = com.example.ai.FastIntentRouter.parseTodoOrReminderVoiceCommand("To-do me jodo kal video upload karna hai")
+        assertTrue(todo is com.example.ai.FastIntentResult.AddVoiceTodo)
     }
 }

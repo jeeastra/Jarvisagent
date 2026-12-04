@@ -24,9 +24,9 @@ private val Context.jarvisDataStore by preferencesDataStore(
 )
 
 data class JarvisRuntimeConfig(
-    val title: String = "J.A.R.V.I.S",
+    val title: String = "SAIM",
     val userName: String = "Boss",
-    val wakeWord: String = "jarvis",
+    val wakeWord: String = "saim",
     val orbHueDegrees: Float = 0f,
     val showChatOnHome: Boolean = true,
     val fontScaleMultiplier: Float = 1.0f,
@@ -44,7 +44,7 @@ data class JarvisRuntimeConfig(
     val dailyScreenLimitMin: Int = 240,
     val instaLimitMin: Int = 45,
     val continuousBreakMin: Int = 45,
-    val speakNotifications: Boolean = true,
+    val speakNotifications: Boolean = false,
     val freeTimeCheckinEnabled: Boolean = true,
     val morningBriefHour: Int = 8,
     val sosTrustedContacts: String = "",
@@ -129,15 +129,21 @@ class JarvisConfigStore(context: Context) {
         val LAST_ERROR = stringPreferencesKey("last_error")
         val LAST_CRASH = stringPreferencesKey("last_crash")
         val LAST_INTERACTION_MS = longPreferencesKey("last_interaction_ms")
+        val MIGRATED_SAIM_V1 = booleanPreferencesKey("migrated_saim_v1")
     }
 
     val configFlow: Flow<JarvisRuntimeConfig> = appContext.jarvisDataStore.data
         .catch { emit(emptyPreferences()) }
         .map { p ->
+            val migratedSaim = p[Keys.MIGRATED_SAIM_V1] ?: false
+            val rawTitle = p[Keys.TITLE] ?: "SAIM"
+            val rawWake = p[Keys.WAKE_WORD] ?: "saim"
+            val effectiveTitle = if (!migratedSaim && (rawTitle == "J.A.R.V.I.S" || rawTitle.equals("Jarvis", true))) "SAIM" else rawTitle
+            val effectiveWake = if (!migratedSaim && rawWake.equals("jarvis", true)) "saim" else rawWake
         JarvisRuntimeConfig(
-            title = p[Keys.TITLE] ?: "J.A.R.V.I.S",
+            title = effectiveTitle,
             userName = p[Keys.USER_NAME] ?: "Boss",
-            wakeWord = p[Keys.WAKE_WORD] ?: "jarvis",
+            wakeWord = effectiveWake,
             orbHueDegrees = p[Keys.ORB_HUE] ?: 0f,
             showChatOnHome = p[Keys.SHOW_CHAT_HOME] ?: true,
             fontScaleMultiplier = p[Keys.FONT_SCALE] ?: 1.0f,
@@ -167,7 +173,7 @@ class JarvisConfigStore(context: Context) {
             dailyScreenLimitMin = p[Keys.DAILY_LIMIT] ?: 240,
             instaLimitMin = p[Keys.INSTA_LIMIT] ?: 45,
             continuousBreakMin = p[Keys.BREAK_MIN] ?: 45,
-            speakNotifications = p[Keys.SPEAK_NOTIFS] ?: true,
+            speakNotifications = p[Keys.SPEAK_NOTIFS] ?: false,
             freeTimeCheckinEnabled = p[Keys.FREE_TIME_ENABLED] ?: true,
             morningBriefHour = p[Keys.MORNING_HOUR] ?: 8,
             sosTrustedContacts = p[Keys.SOS_CONTACTS] ?: "",
@@ -191,9 +197,10 @@ class JarvisConfigStore(context: Context) {
         val current = getConfig()
         val updated = block(current)
         appContext.jarvisDataStore.edit { p ->
+            p[Keys.MIGRATED_SAIM_V1] = true
             p[Keys.TITLE] = updated.title
             p[Keys.USER_NAME] = updated.userName
-            p[Keys.WAKE_WORD] = updated.wakeWord.lowercase().trim().ifBlank { "jarvis" }
+            p[Keys.WAKE_WORD] = updated.wakeWord.lowercase().trim().ifBlank { "saim" }
             p[Keys.ORB_HUE] = updated.orbHueDegrees
             p[Keys.SHOW_CHAT_HOME] = updated.showChatOnHome
             p[Keys.FONT_SCALE] = updated.fontScaleMultiplier

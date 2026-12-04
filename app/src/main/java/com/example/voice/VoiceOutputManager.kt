@@ -55,6 +55,8 @@ class VoiceOutputManager(
     private var lastWarningShown = false
     @Volatile
     private var latestConfig = JarvisRuntimeConfig()
+    @Volatile
+    private var activeVoiceIdOverride: String? = null
 
     init {
         scope.launch {
@@ -97,13 +99,17 @@ class VoiceOutputManager(
         }
     }
 
+    fun setActiveVoiceIdImmediate(voiceId: String) {
+        activeVoiceIdOverride = voiceId.replace(Regex("\\s+"), "").trim()
+    }
+
     fun enqueueSentence(text: String) {
         val clean = sanitizeForSpeech(text)
         if (clean.isBlank()) return
 
         val cfg = latestConfig
         val secrets = configStore.getSecrets()
-        val voiceId = cfg.elevenLabsVoiceId
+        val voiceId = (activeVoiceIdOverride ?: cfg.elevenLabsVoiceId).replace(Regex("\\s+"), "").trim()
         val apiKey = secrets.elevenLabsApiKey
 
         // Start ElevenLabs fetch IMMEDIATELY in parallel while previous sentence plays
@@ -178,6 +184,7 @@ class VoiceOutputManager(
         if (cleanVoice.isBlank()) {
             return@withContext VoiceTestResult(false, "Voice ID paste karo.")
         }
+        activeVoiceIdOverride = cleanVoice
         val (file, error) = fetchElevenLabsAudio("हाँ यार, आवाज़ बिल्कुल तैयार है।", cleanVoice, cleanKey)
         if (file != null) {
             lastWarningShown = false
@@ -195,24 +202,25 @@ class VoiceOutputManager(
         if (cleanKey.isBlank() || cleanVoice.isBlank()) {
             return null to "API Key ya Voice ID khaali hai"
         }
+        // Use eleven_multilingual_v2 first WITHOUT overriding ElevenLabs' own native voice_settings
+        // so female/crisp/custom voices retain their exact ElevenLabs character instead of sounding artificially heavy/bold.
         val firstAttempt = callTtsEndpoint(
             text = text,
             voiceId = cleanVoice,
             apiKey = cleanKey,
-            modelId = "eleven_flash_v2_5",
-            includeLanguageCode = true
+            modelId = "eleven_multilingual_v2",
+            includeLanguageCode = false
         )
         if (firstAttempt.first != null) return firstAttempt
 
         val errLower = firstAttempt.second.orEmpty().lowercase()
-        // Retry once with eleven_multilingual_v2 if voice/plan rejects eleven_flash_v2_5 or language_code
-        if ("400" in errLower || "422" in errLower || "model" in errLower || "language" in errLower) {
+        if ("400" in errLower || "422" in errLower || "model" in errLower) {
             val fallbackAttempt = callTtsEndpoint(
                 text = text,
                 voiceId = cleanVoice,
                 apiKey = cleanKey,
-                modelId = "eleven_multilingual_v2",
-                includeLanguageCode = false
+                modelId = "eleven_flash_v2_5",
+                includeLanguageCode = true
             )
             if (fallbackAttempt.first != null) return fallbackAttempt
         }
@@ -227,19 +235,16 @@ class VoiceOutputManager(
         includeLanguageCode: Boolean
     ): Pair<File?, String?> {
         return try {
-            val url = "https://api.elevenlabs.io/v1/text-to-speech/$voiceId?output_format=mp3_22050_32"
+            // High-fidelity 44.1kHz MP3 preserves bright/female harmonics without bassy 22kHz compression
+            val url = "https://api.elevenlabs.io/v1/text-to-speech/$voiceId?output_format=mp3_44100_128"
             val bodyJson = JSONObject().apply {
                 put("text", text)
                 put("model_id", modelId)
                 if (includeLanguageCode) {
                     put("language_code", "hi")
                 }
-                put("voice_settings", JSONObject().apply {
-                    put("stability", 0.45)
-                    put("similarity_boost", 0.75)
-                    put("style", 0.25)
-                    put("use_speaker_boost", true)
-                })
+                // Deliberately omit forced voice_settings (use_speaker_boost/style) so ElevenLabs
+                // uses the exact voice profile configured for this Voice ID.
             }
             val req = Request.Builder()
                 .url(url)
@@ -297,6 +302,12 @@ class VoiceOutputManager(
             try {
                 mediaPlayer?.release()
                 val mp = MediaPlayer().apply {
+                    setAudioAttributes(
+                        android.media.AudioAttributes.Builder()
+                            .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
                     setDataSource(file.absolutePath)
                     setOnCompletionListener { done.complete(Unit) }
                     setOnErrorListener { _, _, _ ->
@@ -339,6 +350,8 @@ class VoiceOutputManager(
 
     private fun sanitizeForSpeech(raw: String): String {
         val noMarkdown = raw
+            .replace(Regex("->|<-|=>|<==>|-->|→|←"), " ")
+            .replace(Regex("[{}\\[\\]<>()\\\\]"), " ")
             .replace(Regex("[*_`#~|]"), " ")
             .replace(Regex("https?://\\S+"), "link")
         val sb = StringBuilder(noMarkdown.length)

@@ -63,7 +63,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -74,7 +73,6 @@ import com.example.data.ActivityLogEntity
 import com.example.data.JarvisRuntimeConfig
 import com.example.data.JarvisSecrets
 import com.example.data.MemoryFactEntity
-import com.example.notifications.JarvisNotif
 import com.example.orb.OverlaySettings
 import com.example.ui.theme.JarvisBackground
 import com.example.ui.theme.JarvisDanger
@@ -123,17 +121,8 @@ fun SettingsScreen(
     var safetyPin by remember(secrets.safetyPin) { mutableStateOf(secrets.safetyPin) }
     var sosContacts by remember(config.sosTrustedContacts) { mutableStateOf(config.sosTrustedContacts) }
     var keepInvalidVoice by remember(config.keepInvalidVoiceId) { mutableStateOf(config.keepInvalidVoiceId) }
-    var quietStart by remember(config.quietStartHour) { mutableStateOf(config.quietStartHour.toFloat()) }
-    var quietEnd by remember(config.quietEndHour) { mutableStateOf(config.quietEndHour.toFloat()) }
-    var dailyLimit by remember(config.dailyScreenLimitMin) { mutableStateOf(config.dailyScreenLimitMin.toFloat()) }
-    var instaLimit by remember(config.instaLimitMin) { mutableStateOf(config.instaLimitMin.toFloat()) }
-    var morningHour by remember(config.morningBriefHour) { mutableStateOf(config.morningBriefHour.toFloat()) }
-    var freeTimeCheckin by remember(config.freeTimeCheckinEnabled) { mutableStateOf(config.freeTimeCheckinEnabled) }
-    var speakNotifs by remember(config.speakNotifications) { mutableStateOf(config.speakNotifications) }
     var memKey by remember { mutableStateOf("") }
     var memVal by remember { mutableStateOf("") }
-    var speakingStyleKey by remember(config.speakingLanguageStyle) { mutableStateOf(config.speakingLanguageStyle) }
-    var customSpeakingPrompt by remember(config.customSpeakingPrompt) { mutableStateOf(config.customSpeakingPrompt) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var permRefreshTick by remember { mutableIntStateOf(0) }
@@ -305,11 +294,18 @@ fun SettingsScreen(
                         }
                         OutlinedButton(
                             onClick = {
+                                val trimmedVoice = voiceId.trim()
+                                viewModel.voiceOut.setActiveVoiceIdImmediate(trimmedVoice)
+                                viewModel.updateSecrets { it.copy(elevenLabsApiKey = elevenKey.trim()) }
                                 scope.launch {
                                     viewModel.configStore.updateConfig {
-                                        it.copy(userName = userName, wakeWord = wakeWord, elevenLabsVoiceId = voiceId)
+                                        it.copy(
+                                            userName = userName.trim().ifBlank { "Boss" },
+                                            wakeWord = wakeWord.trim().ifBlank { "saim" },
+                                            elevenLabsVoiceId = trimmedVoice
+                                        )
                                     }
-                                    viewModel.voiceIn.setWakeWord(wakeWord)
+                                    viewModel.voiceIn.setWakeWord(wakeWord.trim().ifBlank { "saim" })
                                 }
                             }
                         ) {
@@ -335,97 +331,6 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = if (statusOk) JarvisSuccess else JarvisWarning
                     )
-                }
-            }
-
-            // 2a. Speaking Style, Hinglish & Local Bhasha Trainer
-            item {
-                SettingsCard("HINGLISH, DIALECT & LOCAL BHASHA") {
-                    Text(
-                        text = "Preset chuno ya apni local bhasha / bolne ka tareeka neeche likh kar (ya voice me 'Meri local bhasha seekho: ...' bolkar) sikhao:",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = JarvisTextMuted
-                    )
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        com.example.ai.SpeakingStylePreset.entries.forEach { preset ->
-                            FilterChip(
-                                selected = speakingStyleKey == preset.key,
-                                onClick = { speakingStyleKey = preset.key },
-                                label = { Text(preset.label, style = MaterialTheme.typography.labelSmall) }
-                            )
-                        }
-                    }
-                    OutlinedTextField(
-                        value = customSpeakingPrompt,
-                        onValueChange = { customSpeakingPrompt = it },
-                        label = { Text("Custom Local Bhasha / Style Instructions") },
-                        placeholder = { Text("e.g. 'Ram ram bhai' bolke start karo, aur Desi Haryanvi/Awadhi words use karo") },
-                        modifier = Modifier.fillMaxWidth().testTag("custom_speaking_style_input"),
-                        minLines = 2,
-                        maxLines = 4
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = { viewModel.saveSpeakingStyle(speakingStyleKey, customSpeakingPrompt) },
-                            modifier = Modifier.weight(1f).testTag("save_speaking_style_button")
-                        ) {
-                            Text("SAVE STYLE")
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                speakingStyleKey = com.example.ai.SpeakingStylePreset.HINGLISH_NATURAL.key
-                                customSpeakingPrompt = ""
-                                viewModel.saveSpeakingStyle(speakingStyleKey, "")
-                            }
-                        ) {
-                            Text("RESET")
-                        }
-                    }
-                }
-            }
-
-            // 2b. Monitoring Limits, Morning Brief & Quiet Hours
-            item {
-                SettingsCard("MONITORING, LIMITS & QUIET HOURS") {
-                    Text("Quiet Hours Start: ${quietStart.toInt()}:00  |  End: ${quietEnd.toInt()}:00", style = MaterialTheme.typography.bodySmall, color = JarvisTextPrimary)
-                    Slider(value = quietStart, onValueChange = { quietStart = it }, valueRange = 0f..23f)
-                    Slider(value = quietEnd, onValueChange = { quietEnd = it }, valueRange = 0f..23f)
-                    Text("Daily Screen Limit: ${dailyLimit.toInt()} min  |  Insta Limit: ${instaLimit.toInt()} min", style = MaterialTheme.typography.bodySmall, color = JarvisTextPrimary)
-                    Slider(value = dailyLimit, onValueChange = { dailyLimit = it }, valueRange = 60f..600f)
-                    Slider(value = instaLimit, onValueChange = { instaLimit = it }, valueRange = 15f..240f)
-                    Text("Morning Brief Hour: ${morningHour.toInt()}:00", style = MaterialTheme.typography.bodySmall, color = JarvisTextPrimary)
-                    Slider(value = morningHour, onValueChange = { morningHour = it }, valueRange = 4f..11f)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Speak Important Notifications", style = MaterialTheme.typography.bodySmall, color = JarvisTextPrimary)
-                        Switch(checked = speakNotifs, onCheckedChange = { speakNotifs = it })
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Free-Time Check-in (max 3/day)", style = MaterialTheme.typography.bodySmall, color = JarvisTextPrimary)
-                        Switch(checked = freeTimeCheckin, onCheckedChange = { freeTimeCheckin = it })
-                    }
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                viewModel.configStore.updateConfig {
-                                    it.copy(
-                                        quietStartHour = quietStart.toInt(),
-                                        quietEndHour = quietEnd.toInt(),
-                                        dailyScreenLimitMin = dailyLimit.toInt(),
-                                        instaLimitMin = instaLimit.toInt(),
-                                        morningBriefHour = morningHour.toInt(),
-                                        speakNotifications = speakNotifs,
-                                        freeTimeCheckinEnabled = freeTimeCheckin
-                                    )
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("SAVE MONITOR SETTINGS")
-                    }
                 }
             }
 
@@ -566,8 +471,6 @@ fun SettingsScreen(
 
                 val hasOverlay = Settings.canDrawOverlays(context)
                 val hasAccess = JarvisAccess.instance != null || isAccessibilityEnabledInSettings(context)
-                val hasNotif = JarvisNotif.instance != null ||
-                    NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
                 val hasUsage = viewModel.monitorManager.hasUsageStatsPermission()
                 val hasWriteSettings = Settings.System.canWrite(context)
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -658,9 +561,6 @@ fun SettingsScreen(
                     }
                     PermissionCheckRow("Accessibility (Screen Watch & Control)", hasAccess) {
                         context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    }
-                    PermissionCheckRow("Notification Access", hasNotif) {
-                        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     }
                     PermissionCheckRow("Usage Access (Screen Time)", hasUsage) {
                         context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

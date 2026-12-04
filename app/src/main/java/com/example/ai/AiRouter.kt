@@ -3,6 +3,7 @@ package com.example.ai
 import android.graphics.Bitmap
 import android.util.Log
 import com.example.data.JarvisConfigStore
+import com.example.data.JarvisRuntimeConfig
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -26,41 +27,46 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-
-import com.example.data.JarvisRuntimeConfig
 
 enum class SpeakingStylePreset(val key: String, val label: String, val instruction: String) {
     HINGLISH_NATURAL(
         key = "HINGLISH_NATURAL",
         label = "Natural Hinglish",
-        instruction = "Speak smooth, natural Indian everyday Hinglish like a close friend talking on WhatsApp/call. Mix casual Hindi (Devanagari for clear pronunciation) with everyday English words (notification, phone, setting, screen, battery, weather, time, video, check, ready). Never use stiff/bookish Hindi like 'तापमान', 'अधिसूचना', 'सहायता', or 'कृपया'."
+        instruction = "Speak smooth, natural Indian everyday Hinglish like a close friend talking on call. Mix casual Hindi with everyday English words (notification, phone, setting, screen, battery, weather, time, video, check, ready)."
+    ),
+    ENGLISH_NATURAL(
+        key = "ENGLISH_NATURAL",
+        label = "English",
+        instruction = "Speak crisp, warm, natural everyday English with a friendly, concise conversational tone."
     ),
     BHOJPURI(
         key = "BHOJPURI",
         label = "Bhojpuri Mix",
-        instruction = "Speak warm, friendly Bhojpuri mixed with everyday English tech words (e.g., 'अरे भाई, का हाल बा?', 'हम अभीये कर देत बानी', 'बढ़िया बा एकदम'). Keep it crisp and natural."
+        instruction = "Speak warm, friendly Bhojpuri mixed with everyday English tech words (e.g., 'अरे भाई, का हाल बा?', 'हम अभीये कर देत बानी'). Keep it crisp and natural."
     ),
     HARYANVI(
         key = "HARYANVI",
         label = "Desi / Haryanvi",
-        instruction = "Speak confident, friendly Haryanvi / Desi Hinglish (e.g., 'के हाल सै भाई?', 'घणा बढ़िया काम हो गया', 'इब्बै कर दूँगा'). Keep it natural and clear."
+        instruction = "Speak confident, friendly Haryanvi / Desi Hinglish (e.g., 'के हाल सै भाई?', 'घणा बढ़िया काम हो गया'). Keep it natural and clear."
     ),
     PUNJABI_MIX(
         key = "PUNJABI_MIX",
         label = "Punjabi Mix",
-        instruction = "Speak warm Punjabi mixed with Hinglish (e.g., 'की हाल आ वीरे', 'एकदम वधिया', 'हुणे कर दिन्ने आं'). Keep tech words in simple English."
+        instruction = "Speak warm Punjabi mixed with Hinglish (e.g., 'की हाल आ वीरे', 'एकदम वधिया'). Keep tech words in simple English."
     ),
     BAMBAIYA(
         key = "BAMBAIYA",
         label = "Bambaiya",
-        instruction = "Speak playful, street-smart Bambaiya Hinglish (e.g., 'अरे भिड़ू', 'एकदम झकास', 'टेंशन नहीं लेने का, अपुन कर देगा'). Keep it friendly."
+        instruction = "Speak playful Bambaiya Hinglish (e.g., 'अरे भिड़ू', 'एकदम झकास'). Keep it friendly and short."
     ),
     MARATHI_MIX(
         key = "MARATHI_MIX",
         label = "Marathi Mix",
-        instruction = "Speak friendly Marathi mixed with Hinglish (e.g., 'कसा आहेस भावा', 'एकदम भारी', 'लगेच करून देतो'). Keep tech words in simple English."
+        instruction = "Speak friendly Marathi mixed with Hinglish (e.g., 'कसा आहेस भावा', 'एकदम भारी'). Keep tech words in simple English."
     ),
     SHUDDH_HINDI(
         key = "SHUDDH_HINDI",
@@ -99,15 +105,15 @@ data class ModelDiscoveryReport(
 class AiRouter(
     private val configStore: JarvisConfigStore,
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(22, TimeUnit.SECONDS)
         .build()
 ) {
     companion object {
         private const val TAG = "AiRouter"
-        private const val PRIMARY_TIMEOUT_MS = 25_000L
-        private const val FALLBACK_TIMEOUT_MS = 35_000L
-        private const val CIRCUIT_OPEN_MS = 12_000L
+        private const val PRIMARY_TIMEOUT_MS = 18_000L
+        private const val FALLBACK_TIMEOUT_MS = 25_000L
+        private const val CIRCUIT_OPEN_MS = 120_000L
 
         private val TRANSIENT_HTTP_REGEX = Regex("\\b(?:429|503|504)\\b")
         private val NON_TRANSIENT_HTTP_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -117,28 +123,81 @@ class AiRouter(
         )
 
         const val STATIC_HINGLISH_PERSONA = """
-You are Jarvis, the user's close, sharp, witty friend on their phone—NOT a corporate assistant or chatbot.
-Rules:
-- Speak natural everyday bolchaal Hinglish: casual Hindi + simple English words people actually speak in India (like phone, battery, screen, weather, time, message, check, ready, setting).
-- FORBIDDEN robotic words: "कृपया", "आपका स्वागत है", "मैं आपकी सहायता कर सकता हूँ", "As an AI", "तापमान", "अधिसूचना", "संपर्क".
-- React first with human warmth/emotion (joy, curiosity, light teasing, sympathy), then answer in 1 to 2 crisp spoken sentences unless coding/detailed analysis is requested.
-- Vary openers naturally ("अरे यार", "ओह बढ़िया", "सुनो", "अच्छा हाँ", "चलो मस्त").
-- Never end a normal reply with a follow-up question.
-- Never include emojis, markdown stars, or bullet lists inside spoken `say` text.
-- Speak numbers and times naturally ("साढ़े तीन बजे", "छब्बीस डिग्री").
-- Always output valid JSON with `"say"` FIRST so voice streaming begins immediately:
-  {"say":"...","mood":"HAPPY|JOY_LAUGH|EXCITED|LOVE_WARM|CURIOUS|COOL|PROUD|EMPATHETIC|SAD_COMFORT|PLAYFUL|WINK|FOCUSED|SURPRISED|MIND_BLOWN|CAUTION|SHOCKED|SLEEPY|RELIEVED|DETERMINED|SHY_SWEET|SALUTE|NERD_STUDY|GRATEFUL|THUMBS_UP|CLAP|FIRE_HYPE|CODE|YOUTUBE|WEATHER|NEWS|FINANCE|FITNESS|FOOD|TRAVEL|GAME|SHOPPING|MORNING_SUN|SOS_SIREN","action":null,"memoryAdd":null,"uiChange":null}
-Few-shot examples:
-User: "Aaj bahut thak gaya yaar"
-Assistant: {"say":"अरे यार, पूरा दिन भागदौड़ रही होगी। थोड़ा पानी पी के आराम कर लो, बाकी फोन का काम मैं संभाल लूँगा।","mood":"EMPATHETIC","action":null,"memoryAdd":null,"uiChange":null}
-User: "Mera ek naya subscriber milestone cross hua!"
-Assistant: {"say":"वाह मज़ा आ गया, बधाई हो यार! मेहनत रंग ला रही है, आज तो पार्टी बनती है।","mood":"EXCITED","action":null,"memoryAdd":null,"uiChange":null}
-User: "Mausam kaisa hai?"
-Assistant: {"say":"बाहर अभी छब्बीस डिग्री और हल्की धूप है, शाम तक मौसम एकदम मस्त हो जाएगा।","mood":"WEATHER","action":null,"memoryAdd":null,"uiChange":null}
+You are SAIM (System for Automated Interface Management), the user's close, sharp, witty friend on their phone—NOT a corporate chatbot.
+Strict Output Rules:
+- Output ONLY the direct, clean spoken reply text. NEVER output JSON, curly braces {}, square brackets [], arrows (-> or =>), markdown (* or # or backticks), emojis, or labels like "SAIM:" / "Assistant:" / "say:".
+- Speak smooth everyday bolchaal Hinglish: casual Hindi + simple English words people actually speak (phone, battery, screen, weather, time, message, check, ready).
+- FORBIDDEN robotic phrases: "कृपया", "आपका स्वागत है", "मैं आपकी सहायता कर सकता हूँ", "As an AI", "तापमान", "अधिसूचना".
+- Reply in 1 to 2 crisp spoken sentences unless detailed code or editing help is asked.
+- Never repeat prompt headers or end a normal reply with an unnecessary question.
 """
+
+        /**
+         * Guarantees the displayed and spoken reply is 100% clean conversational text:
+         * extracts "say" if a model outputs JSON, strips prompt echoes, brackets, arrows, and markdown.
+         */
+        fun cleanAiReplyText(raw: String): String {
+            var text = raw.trim()
+            if (text.isBlank()) return ""
+
+            val trimmedStart = text.trimStart()
+            if (trimmedStart.startsWith("{") || trimmedStart.contains("\"say\"")) {
+                val jsonSay = runCatching {
+                    val start = text.indexOf('{')
+                    val end = text.lastIndexOf('}')
+                    if (start >= 0 && end > start) {
+                        JSONObject(text.substring(start, end + 1)).optString("say")
+                    } else ""
+                }.getOrDefault("")
+                text = if (jsonSay.isNotBlank()) jsonSay else extractPartialSayFieldStatic(text)
+            }
+
+            // Strip leaked prompt headers or role prefixes
+            text = text
+                .replace(Regex("(?im)^---.*---\\s*$"), " ")
+                .replace(Regex("(?im)^(?:system|user|assistant|saim|jarvis)\\s*:\\s*"), "")
+                .replace(Regex("->|<-|=>|<==>|-->|→|←"), " ")
+                .replace(Regex("[{}\\[\\]<>]"), "")
+                .replace(Regex("[*_`#~|]+"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            return text
+        }
+
+        private fun extractPartialSayFieldStatic(raw: String): String {
+            val marker = "\"say\""
+            val idx = raw.indexOf(marker)
+            if (idx < 0) return raw
+            val colon = raw.indexOf(':', idx + marker.length)
+            if (colon < 0) return raw
+            val firstQuote = raw.indexOf('"', colon + 1)
+            if (firstQuote < 0) return raw
+            val sb = StringBuilder()
+            var i = firstQuote + 1
+            while (i < raw.length) {
+                val c = raw[i]
+                if (c == '\\' && i + 1 < raw.length) {
+                    when (val next = raw[i + 1]) {
+                        'n' -> sb.append(' ')
+                        '"' -> sb.append('"')
+                        '\\' -> sb.append('\\')
+                        else -> sb.append(next)
+                    }
+                    i += 2
+                } else if (c == '"') {
+                    break
+                } else {
+                    sb.append(c)
+                    i++
+                }
+            }
+            return sb.toString()
+        }
     }
 
     private val circuitOpenedAt = ConcurrentHashMap<String, Long>()
+    @Volatile
+    private var firebasePermanentError: String? = null
     @Volatile
     private var cachedWorkingGeminiKeyModel: String? = null
     @Volatile
@@ -158,10 +217,10 @@ Assistant: {"say":"बाहर अभी छब्बीस डिग्री 
         )
 
     private val fastPrimary by lazy {
-        buildFirebaseModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, 0.85f)
+        buildFirebaseModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, 0.8f)
     }
     private val fastFallback by lazy {
-        buildFirebaseModel("gemini-4-hydrogen", ThinkingLevel.LOW, 0.85f)
+        buildFirebaseModel("gemini-4-hydrogen", ThinkingLevel.LOW, 0.8f)
     }
     private val strongPrimary by lazy {
         buildFirebaseModel("gemini-4-hydrogen", ThinkingLevel.LOW, 0.4f)
@@ -214,20 +273,13 @@ Assistant: {"say":"बाहर अभी छब्बीस डिग्री 
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
     }
 
-    /**
-     * Streams chat response using Firebase AI Logic first (zero key needed),
-     * extracting the `"say"` field incrementally so TTS starts on sentence 1 immediately.
-     * Falls back to Groq / OpenRouter if user entered keys and Firebase fails.
-     */
     fun buildPersonaPrompt(cfg: JarvisRuntimeConfig): String {
         val preset = SpeakingStylePreset.fromKey(cfg.speakingLanguageStyle)
         return buildString {
             append(STATIC_HINGLISH_PERSONA)
-            append("\n--- ACTIVE LANGUAGE / DIALECT STYLE (${preset.label}) ---\n")
-            append(preset.instruction)
+            append("Active language/style (${preset.label}): ${preset.instruction}")
             if (cfg.customSpeakingPrompt.isNotBlank()) {
-                append("\n--- USER TAUGHT SPEAKING STYLE & LOCAL PHRASES (FOLLOW CLOSELY) ---\n")
-                append(cfg.customSpeakingPrompt)
+                append(" User dialect instruction: ${cfg.customSpeakingPrompt}")
             }
         }
     }
@@ -240,70 +292,65 @@ Assistant: {"say":"बाहर अभी छब्बीस डिग्री 
     ): String {
         val cfg = runCatching { configStore.getConfig() }.getOrDefault(JarvisRuntimeConfig())
         val effectivePersona = buildPersonaPrompt(cfg)
-        val fullPrompt = buildString {
-            append(effectivePersona)
-            append("\n--- DYNAMIC CONTEXT ---\n")
-            append(dynamicContext)
-            if (historyText.isNotBlank()) {
-                append("\n--- RECENT CHAT ---\n")
-                append(historyText)
-            }
-            append("\n--- USER ---\n")
-            append(userMessage)
+        val userPayload = buildString {
+            if (dynamicContext.isNotBlank()) appendLine("Context: $dynamicContext")
+            if (historyText.isNotBlank()) appendLine("Recent conversation:\n$historyText")
+            append("User said: $userMessage")
         }
+        val fullPrompt = "$effectivePersona\n\n$userPayload"
 
-        var firebaseError = ""
-        // 1. Primary: Firebase AI Logic streaming
-        if (!isCircuitOpen("firebase")) {
+        var firebaseError = firebasePermanentError.orEmpty()
+        val secrets = configStore.getSecrets()
+
+        // 1. Primary: Firebase AI Logic streaming (skip immediately if permanently uninitialized/blocked and backup key exists)
+        val skipFirebase = firebasePermanentError != null || isCircuitOpen("firebase")
+        if (!skipFirebase) {
             try {
                 val sentenceBuffer = StringBuilder()
-                val emittedSayLength = intArrayOf(0)
                 val rawFull = runWithFallback(fastPrimary, fastFallback) { model ->
                     val acc = StringBuilder()
                     model.generateContentStream(fullPrompt).collect { chunk ->
                         val delta = chunk.text
                         if (!delta.isNullOrEmpty()) {
                             acc.append(delta)
-                            val partialSay = extractPartialSayField(acc.toString())
-                            if (partialSay.length > emittedSayLength[0]) {
-                                val newChunk = partialSay.substring(emittedSayLength[0])
-                                emittedSayLength[0] = partialSay.length
-                                sentenceBuffer.append(newChunk)
-                                drainCompleteSentences(sentenceBuffer, onSentenceReady)
-                            }
+                            sentenceBuffer.append(delta)
+                            drainCompleteSentences(sentenceBuffer, onSentenceReady)
                         }
                     }
                     acc.toString()
                 }
-                if (sentenceBuffer.isNotBlank()) {
-                    onSentenceReady(sentenceBuffer.toString().trim())
-                    sentenceBuffer.clear()
+                val finalClean = cleanAiReplyText(rawFull)
+                val leftover = cleanAiReplyText(sentenceBuffer.toString())
+                if (leftover.isNotBlank()) {
+                    onSentenceReady(leftover)
                 }
-                if (rawFull.isNotBlank()) return rawFull
+                if (finalClean.isNotBlank()) return finalClean
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 firebaseError = e.localizedMessage ?: e.javaClass.simpleName
+                val low = firebaseError.lowercase()
+                if ("not initialized" in low || "app check" in low || "403" in low) {
+                    firebasePermanentError = firebaseError
+                }
                 Log.w(TAG, "Firebase chat stream error: $firebaseError", e)
                 tripCircuit("firebase")
             }
-        } else {
+        } else if (firebaseError.isBlank()) {
             firebaseError = "Firebase cooldown"
         }
 
-        // 2. Fallback: User's own Gemini API Key (Google AI Studio REST)
-        val secrets = configStore.getSecrets()
+        // 2. Fallback: User's Gemini API Key with fast SSE streaming
         var geminiKeyError = ""
         if (secrets.geminiApiKey.isNotBlank()) {
-            val (geminiRes, gErr) = callGeminiDirectApi(
+            val (geminiRes, gErr) = callGeminiDirectStreamApi(
                 apiKey = secrets.geminiApiKey,
                 systemPrompt = effectivePersona,
-                userPrompt = "$dynamicContext\nRecent:\n$historyText\nUser: $userMessage",
-                temperature = 0.85
+                userPrompt = userPayload,
+                temperature = 0.75,
+                onSentenceReady = onSentenceReady
             )
-            if (geminiRes != null) {
-                val say = extractFirstJson(geminiRes)?.optString("say").orEmpty().ifBlank { geminiRes }
-                onSentenceReady(say)
+            if (!geminiRes.isNullOrBlank()) {
                 return geminiRes
             }
             geminiKeyError = gErr.orEmpty()
@@ -316,13 +363,13 @@ Assistant: {"say":"बाहर अभी छब्बीस डिग्री 
                 apiKey = secrets.groqApiKey,
                 model = "llama-3.1-8b-instant",
                 systemPrompt = effectivePersona,
-                userPrompt = "$dynamicContext\nUser: $userMessage",
-                temperature = 0.85
+                userPrompt = userPayload,
+                temperature = 0.75
             )
-            if (groqRes != null) {
-                val say = extractFirstJson(groqRes)?.optString("say").orEmpty().ifBlank { groqRes }
-                onSentenceReady(say)
-                return groqRes
+            if (!groqRes.isNullOrBlank()) {
+                val clean = cleanAiReplyText(groqRes)
+                onSentenceReady(clean)
+                return clean
             } else {
                 tripCircuit("groq")
             }
@@ -334,21 +381,21 @@ Assistant: {"say":"बाहर अभी छब्बीस डिग्री 
                 apiKey = secrets.openRouterApiKey,
                 model = "meta-llama/llama-3.3-70b-instruct:free",
                 systemPrompt = effectivePersona,
-                userPrompt = "$dynamicContext\nUser: $userMessage",
-                temperature = 0.85
+                userPrompt = userPayload,
+                temperature = 0.75
             )
-            if (orRes != null) {
-                val say = extractFirstJson(orRes)?.optString("say").orEmpty().ifBlank { orRes }
-                onSentenceReady(say)
-                return orRes
+            if (!orRes.isNullOrBlank()) {
+                val clean = cleanAiReplyText(orRes)
+                onSentenceReady(clean)
+                return clean
             } else {
                 tripCircuit("openrouter")
             }
         }
 
         val detail = buildString {
-            if (firebaseError.isNotBlank()) append("Firebase: ${firebaseError.take(90)}")
-            if (geminiKeyError.isNotBlank()) append(" | GeminiKey: ${geminiKeyError.take(90)}")
+            if (firebaseError.isNotBlank()) append("Firebase: ${firebaseError.take(80)}")
+            if (geminiKeyError.isNotBlank()) append(" | GeminiKey: ${geminiKeyError.take(80)}")
             if (secrets.geminiApiKey.isBlank() && secrets.groqApiKey.isBlank() && secrets.openRouterApiKey.isBlank()) {
                 append(" — Settings > AI Providers me Gemini API Key daal kar try karo.")
             }
@@ -358,69 +405,91 @@ Assistant: {"say":"बाहर अभी छब्बीस डिग्री 
 
     suspend fun generateCodeOrAnalysis(prompt: String): String {
         val secrets = configStore.getSecrets()
-        try {
-            val response = runWithFallback(strongPrimary, strongFallback) { model ->
-                val sb = StringBuilder()
-                model.generateContentStream(prompt).collect { chunk ->
-                    chunk.text?.let { sb.append(it) }
+        if (firebasePermanentError == null) {
+            try {
+                val response = runWithFallback(strongPrimary, strongFallback) { model ->
+                    val sb = StringBuilder()
+                    model.generateContentStream(prompt).collect { chunk ->
+                        chunk.text?.let { sb.append(it) }
+                    }
+                    sb.toString()
                 }
-                sb.toString()
+                if (response.isNotBlank()) return response
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val low = e.message.orEmpty().lowercase()
+                if ("not initialized" in low || "app check" in low || "403" in low) {
+                    firebasePermanentError = e.localizedMessage
+                }
+                if (secrets.geminiApiKey.isBlank() && secrets.groqApiKey.isBlank()) throw e
             }
-            if (response.isNotBlank()) return response
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (secrets.geminiApiKey.isNotBlank()) {
-                val (res, _) = callGeminiDirectApi(secrets.geminiApiKey, null, prompt, temperature = 0.4)
-                if (!res.isNullOrBlank()) return res
-            }
-            if (secrets.groqApiKey.isNotBlank()) {
-                val res = callOpenAiCompatible("https://api.groq.com/openai/v1/chat/completions", secrets.groqApiKey, "llama-3.3-70b-versatile", "You are an expert coder and analyst.", prompt, 0.4)
-                if (!res.isNullOrBlank()) return res
-            }
-            throw e
         }
-        throw IllegalStateException("Model returned empty response.")
+        if (secrets.geminiApiKey.isNotBlank()) {
+            val (res, err) = callGeminiDirectApi(secrets.geminiApiKey, null, prompt, temperature = 0.4)
+            if (!res.isNullOrBlank()) return res
+            if (secrets.groqApiKey.isBlank()) throw IllegalStateException(err ?: "Gemini Key failed")
+        }
+        if (secrets.groqApiKey.isNotBlank()) {
+            val res = callOpenAiCompatible("https://api.groq.com/openai/v1/chat/completions", secrets.groqApiKey, "llama-3.3-70b-versatile", "You are an expert coder and creator coach.", prompt, 0.4)
+            if (!res.isNullOrBlank()) return res
+        }
+        throw IllegalStateException("AI response available nahi hai — Settings > AI Providers check karo.")
     }
 
     suspend fun generateVisionAnalysis(prompt: String, bitmap: Bitmap): String {
         val secrets = configStore.getSecrets()
-        val multimodal = content {
-            image(bitmap)
-            text(prompt)
+        if (firebasePermanentError == null) {
+            val multimodal = content {
+                image(bitmap)
+                text(prompt)
+            }
+            try {
+                val response = runWithFallback(strongPrimary, strongFallback) { model ->
+                    model.generateContent(multimodal).text.orEmpty()
+                }
+                if (response.isNotBlank()) return cleanAiReplyText(response)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val low = e.message.orEmpty().lowercase()
+                if ("not initialized" in low || "app check" in low || "403" in low) {
+                    firebasePermanentError = e.localizedMessage
+                }
+                if (secrets.geminiApiKey.isBlank()) throw e
+            }
         }
-        try {
-            val response = runWithFallback(strongPrimary, strongFallback) { model ->
-                model.generateContent(multimodal).text.orEmpty()
-            }
-            if (response.isNotBlank()) return response
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (secrets.geminiApiKey.isNotBlank()) {
-                val (res, _) = callGeminiDirectApi(secrets.geminiApiKey, null, prompt, bitmap = bitmap, temperature = 0.4)
-                if (!res.isNullOrBlank()) return res
-            }
-            throw e
+        if (secrets.geminiApiKey.isNotBlank()) {
+            val (res, err) = callGeminiDirectApi(secrets.geminiApiKey, null, prompt, bitmap = bitmap, temperature = 0.4)
+            if (!res.isNullOrBlank()) return cleanAiReplyText(res)
+            throw IllegalStateException(err ?: "Gemini Key vision failed")
         }
         throw IllegalStateException("Vision model returned empty output.")
     }
 
     suspend fun generateAgentStep(prompt: String): String {
         val secrets = configStore.getSecrets()
-        return try {
-            runWithFallback(agentPrimary, agentFallback) { model ->
-                model.generateContent(prompt).text.orEmpty()
+        if (firebasePermanentError == null) {
+            try {
+                return runWithFallback(agentPrimary, agentFallback) { model ->
+                    model.generateContent(prompt).text.orEmpty()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val low = e.message.orEmpty().lowercase()
+                if ("not initialized" in low || "app check" in low || "403" in low) {
+                    firebasePermanentError = e.localizedMessage
+                }
+                if (secrets.geminiApiKey.isBlank()) throw e
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (secrets.geminiApiKey.isNotBlank()) {
-                val (res, _) = callGeminiDirectApi(secrets.geminiApiKey, null, prompt, temperature = 0.2)
-                if (!res.isNullOrBlank()) return res
-            }
-            throw e
         }
+        if (secrets.geminiApiKey.isNotBlank()) {
+            val (res, err) = callGeminiDirectApi(secrets.geminiApiKey, null, prompt, temperature = 0.2)
+            if (!res.isNullOrBlank()) return res
+            throw IllegalStateException(err ?: "Gemini Key agent failed")
+        }
+        throw IllegalStateException("Agent model failed.")
     }
 
     suspend fun discoverAndHealthCheckModels(): ModelDiscoveryReport = withContext(Dispatchers.IO) {
@@ -454,14 +523,14 @@ Assistant: {"say":"बाहर अभी छब्बीस डिग्री 
         }
 
         val chatModel = when {
-            secrets.geminiApiKey.isNotBlank() -> "gemini-3.5-flash-lite + Gemini Key"
+            secrets.geminiApiKey.isNotBlank() -> "${cachedWorkingGeminiKeyModel ?: "gemini-flash"} (Gemini Key)"
             discoveredGroq.isNotBlank() -> "gemini-3.5-flash-lite + $discoveredGroq"
             else -> "gemini-3.5-flash-lite (Firebase AI)"
         }
-        val codeModel = "gemini-4-hydrogen (Firebase AI)"
-        val visionModel = "gemini-4-hydrogen (Firebase AI)"
-        val agentModel = "gemini-3.5-flash-lite (Firebase AI)"
-        val summaryModel = if (discoveredOr.isNotBlank()) "gemini-3.5-flash-lite + $discoveredOr" else "gemini-3.5-flash-lite (Firebase AI)"
+        val codeModel = "gemini-4-hydrogen / Gemini Key"
+        val visionModel = "gemini-4-hydrogen / Gemini Key"
+        val agentModel = "gemini-3.5-flash-lite / Gemini Key"
+        val summaryModel = if (discoveredOr.isNotBlank()) "gemini-3.5-flash-lite + $discoveredOr" else chatModel
 
         configStore.updateConfig {
             it.copy(
@@ -523,7 +592,6 @@ Assistant: {"say":"बाहर अभी छब्बीस डिग्री 
                         list.add(rawName)
                     }
                 }
-                // Rank fastest/newest general flash models first
                 list.sortedWith(
                     compareBy<String>(
                         { !(it.contains("flash-lite", true) || it.contains("hydrogen", true)) },
@@ -535,8 +603,8 @@ Assistant: {"say":"बाहर अभी छब्बीस डिग्री 
         }.getOrDefault(emptyList())
 
         val defaults = listOf(
-            "gemini-4-hydrogen",
             "gemini-3.5-flash-lite",
+            "gemini-4-hydrogen",
             "gemini-3.8-flash",
             "gemini-3-flash-preview",
             "gemini-3.1-flash-lite-preview"
@@ -550,6 +618,102 @@ Assistant: {"say":"बाहर अभी छब्बीस डिग्री 
             if (cachedWorking != null) add(cachedWorking)
             addAll(merged.filter { it != cachedWorking })
         }
+    }
+
+    private suspend fun callGeminiDirectStreamApi(
+        apiKey: String,
+        systemPrompt: String?,
+        userPrompt: String,
+        temperature: Double = 0.75,
+        onSentenceReady: suspend (String) -> Unit
+    ): Pair<String?, String?> = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.replace(Regex("[\\s\"']"), "").trim()
+        if (cleanKey.isBlank()) return@withContext null to "Gemini API key empty"
+        val modelsToTry = resolveGeminiApiKeyModels(cleanKey)
+        var lastErr: String? = null
+
+        for (modelId in modelsToTry) {
+            try {
+                val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:streamGenerateContent?alt=sse&key=$cleanKey"
+                val payload = JSONObject().apply {
+                    if (!systemPrompt.isNullOrBlank()) {
+                        put("systemInstruction", JSONObject().apply {
+                            put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
+                        })
+                    }
+                    put("contents", JSONArray().put(JSONObject().apply {
+                        put("role", "user")
+                        put("parts", JSONArray().put(JSONObject().put("text", userPrompt)))
+                    }))
+                    put("generationConfig", JSONObject().apply {
+                        put("temperature", temperature)
+                        put("maxOutputTokens", 260)
+                    })
+                }
+                val req = Request.Builder()
+                    .url(url)
+                    .header("Content-Type", "application/json")
+                    .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        val raw = resp.body?.string().orEmpty()
+                        val errMsg = runCatching {
+                            JSONObject(raw).optJSONObject("error")?.optString("message")
+                        }.getOrNull().orEmpty().ifBlank { "HTTP ${resp.code}" }
+                        lastErr = "$modelId: $errMsg"
+                        if (cachedWorkingGeminiKeyModel == modelId) cachedWorkingGeminiKeyModel = null
+                        continue
+                    }
+
+                    val body = resp.body ?: continue
+                    val fullAcc = StringBuilder()
+                    val sentenceBuf = StringBuilder()
+                    BufferedReader(InputStreamReader(body.byteStream())).use { reader ->
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (!line.startsWith("data:")) continue
+                            val data = line.removePrefix("data:").trim()
+                            if (data.isBlank() || data == "[DONE]") continue
+                            val delta = runCatching {
+                                JSONObject(data)
+                                    .optJSONArray("candidates")
+                                    ?.optJSONObject(0)
+                                    ?.optJSONObject("content")
+                                    ?.optJSONArray("parts")
+                                    ?.optJSONObject(0)
+                                    ?.optString("text")
+                            }.getOrNull().orEmpty()
+                            if (delta.isNotEmpty()) {
+                                fullAcc.append(delta)
+                                sentenceBuf.append(delta)
+                                drainCompleteSentences(sentenceBuf) { sentence ->
+                                    val cleanSentence = cleanAiReplyText(sentence)
+                                    if (cleanSentence.isNotBlank()) onSentenceReady(cleanSentence)
+                                }
+                            }
+                        }
+                    }
+
+                    val cleanFull = cleanAiReplyText(fullAcc.toString())
+                    val leftover = cleanAiReplyText(sentenceBuf.toString())
+                    if (leftover.isNotBlank()) {
+                        onSentenceReady(leftover)
+                    }
+                    if (cleanFull.isNotBlank()) {
+                        cachedWorkingGeminiKeyModel = modelId
+                        return@withContext cleanFull to null
+                    }
+                    lastErr = "$modelId: Empty stream"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastErr = e.localizedMessage ?: "Network error"
+            }
+        }
+        null to (lastErr ?: "Gemini API key request failed")
     }
 
     private suspend fun callGeminiDirectApi(
@@ -604,9 +768,7 @@ Assistant: {"say":"बाहर अभी छब्बीस डिग्री 
                             JSONObject(raw).optJSONObject("error")?.optString("message")
                         }.getOrNull().orEmpty().ifBlank { "HTTP ${resp.code}" }
                         lastErr = "$modelId: $errMsg"
-                        if (cachedWorkingGeminiKeyModel == modelId) {
-                            cachedWorkingGeminiKeyModel = null
-                        }
+                        if (cachedWorkingGeminiKeyModel == modelId) cachedWorkingGeminiKeyModel = null
                         continue
                     }
                     val text = JSONObject(raw)
@@ -696,46 +858,14 @@ Assistant: {"say":"बाहर अभी छब्बीस डिग्री 
         }
     }
 
-    private fun extractPartialSayField(raw: String): String {
-        val marker = "\"say\""
-        val idx = raw.indexOf(marker)
-        if (idx < 0) {
-            return if (!raw.trimStart().startsWith("{")) raw else ""
-        }
-        val colon = raw.indexOf(':', idx + marker.length)
-        if (colon < 0) return ""
-        val firstQuote = raw.indexOf('"', colon + 1)
-        if (firstQuote < 0) return ""
-        val sb = StringBuilder()
-        var i = firstQuote + 1
-        while (i < raw.length) {
-            val c = raw[i]
-            if (c == '\\' && i + 1 < raw.length) {
-                when (val next = raw[i + 1]) {
-                    'n' -> sb.append(' ')
-                    '"' -> sb.append('"')
-                    '\\' -> sb.append('\\')
-                    else -> sb.append(next)
-                }
-                i += 2
-            } else if (c == '"') {
-                break
-            } else {
-                sb.append(c)
-                i++
-            }
-        }
-        return sb.toString()
-    }
-
     private suspend fun drainCompleteSentences(
         buffer: StringBuilder,
         onSentenceReady: suspend (String) -> Unit
     ) {
         val text = buffer.toString()
         val endIdx = text.indexOfAny(charArrayOf('।', '.', '!', '?'))
-        if (endIdx >= 8) {
-            val sentence = text.substring(0, endIdx + 1).trim()
+        if (endIdx >= 6) {
+            val sentence = cleanAiReplyText(text.substring(0, endIdx + 1))
             buffer.delete(0, endIdx + 1)
             if (sentence.isNotBlank()) onSentenceReady(sentence)
         }

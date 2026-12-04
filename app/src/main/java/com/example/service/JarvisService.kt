@@ -47,7 +47,7 @@ class JarvisService : Service() {
         super.onCreate()
         isRunning = true
         createNotificationChannel()
-        val notif = buildNotification("Jarvis active — ready")
+        val notif = buildNotification("SAIM active — ready")
         startForegroundSafe(notif)
 
         val configStore = JarvisConfigStore(this)
@@ -164,7 +164,7 @@ class JarvisService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
-                startForegroundSafe(buildNotification("Jarvis active — ready"))
+                startForegroundSafe(buildNotification("SAIM active — ready"))
             }
             ACTION_STOP -> {
                 OrbStateBus.setRunState(JarvisRunState.IDLE, "Stopped")
@@ -196,7 +196,7 @@ class JarvisService : Service() {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val ch = NotificationChannel(
                 CHANNEL_ID,
-                "Jarvis Assistant Service",
+                "SAIM Assistant Service",
                 NotificationManager.IMPORTANCE_LOW
             )
             nm.createNotificationChannel(ch)
@@ -224,7 +224,7 @@ class JarvisService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("J.A.R.V.I.S")
+            .setContentTitle("SAIM")
             .setContentText(status)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentIntent(openIntent)

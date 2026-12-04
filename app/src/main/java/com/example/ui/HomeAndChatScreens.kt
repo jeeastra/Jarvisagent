@@ -271,11 +271,11 @@ fun ChatScreen(
         // Quick Hinglish command chips
         val quickCommands = listOf(
             "Kitne baje hain?",
-            "Mausam kaisa hai?",
-            "Notifications padho",
-            "Usage report",
-            "Floating orb on karo",
-            "Naya task seekho"
+            "English me bolo",
+            "Daily limit 2 ghante kar do",
+            "Video edit help",
+            "Mera to-do list batao",
+            "Usage report"
         )
         Row(
             modifier = Modifier
@@ -348,7 +348,7 @@ fun ChatScreen(
             OutlinedTextField(
                 value = inputText,
                 onValueChange = { inputText = it },
-                placeholder = { Text("Hinglish me likho...", color = JarvisTextMuted) },
+                placeholder = { Text("SAIM se bolo ya likho...", color = JarvisTextMuted) },
                 singleLine = true,
                 modifier = Modifier
                     .weight(1f)
@@ -411,7 +411,7 @@ fun ChatBubbleCard(msg: ChatMessageEntity) {
                     text = when {
                         isUser -> "YOU"
                         isWarning -> "ALERT"
-                        else -> "JARVIS"
+                        else -> "SAIM"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = borderColor

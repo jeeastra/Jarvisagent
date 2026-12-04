@@ -1,6 +1,6 @@
 {
-  "name": "Jarvis",
-  "description": "Voice-first Hinglish AI personal assistant with glowing 3D orb, untouchable situation-aware floating emoji overlay, teach-by-watching task trainer, phone automation, monitoring, and YouTube/coding tools.",
+  "name": "SAIM",
+  "description": "SAIM (System for Automated Interface Management) — voice-first AI personal assistant with glowing 3D orb, untouchable situation-aware floating overlay, teach-by-watching automation, phone control, and creator tools.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

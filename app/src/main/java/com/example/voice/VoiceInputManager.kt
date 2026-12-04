@@ -61,7 +61,7 @@ class VoiceInputManager(
     private var voskStartJob: Job? = null
     private var downloadJob: Job? = null
 
-    private var wakeWord = "jarvis"
+    private var wakeWord = "saim"
     private var followUpWindowUntilMs = 0L
     private var partialStabilityJob: Job? = null
     private var lastPartialText = ""
@@ -83,7 +83,7 @@ class VoiceInputManager(
     val voskDownloadProgress: StateFlow<String?> = _voskDownloadProgress.asStateFlow()
 
     fun setWakeWord(word: String) {
-        wakeWord = word.lowercase().trim().ifBlank { "jarvis" }
+        wakeWord = word.lowercase().trim().ifBlank { "saim" }
     }
 
     fun enableWakeWordAfterCommand(wake: String) {
@@ -339,9 +339,9 @@ class VoiceInputManager(
                         OrbStateBus.setTranscript(partial)
                     }
                     partialStabilityJob?.cancel()
-                    // 900ms partial stability commit for ultra-low latency
+                    // 650ms partial stability commit for ultra-low latency
                     partialStabilityJob = scope.launch {
-                        delay(900L)
+                        delay(650L)
                         val committed = lastPartialText
                         if (committed.isNotBlank()) {
                             OrbStateBus.setTranscript(committed)
@@ -499,6 +499,9 @@ class VoiceInputManager(
     }
 
     companion object {
+        private val SAIM_PHONETIC_VARIANTS = setOf(
+            "saim", "saaim", "sam", "syam", "sayam", "sime", "psalm", "saam", "seim"
+        )
         private val JARVIS_PHONETIC_VARIANTS = setOf(
             "jarvis", "jervis", "jar vis", "jarvish", "jarves", "javis",
             "garvis", "charvis", "harvis", "darvis", "jargis", "jar this", "jar was", "jar is"
@@ -511,12 +514,22 @@ class VoiceInputManager(
                 .trim()
             if (clean.isBlank()) return false
 
-            val target = configuredWakeWord.lowercase().trim().ifBlank { "jarvis" }
-            if (clean.contains(target)) return true
+            val target = configuredWakeWord.lowercase().trim().ifBlank { "saim" }
+            val words = clean.split(' ')
+            if (words.any { it == target } || (target.length >= 4 && clean.contains(target))) return true
 
-            if (target == "jarvis") {
+            if (target == "saim") {
+                if (words.any { it in SAIM_PHONETIC_VARIANTS }) return true
+                if (words.any { w ->
+                        w.length in 3..6 &&
+                            (w.startsWith('s') || w.startsWith('c')) &&
+                            editDistance(w, "saim") <= 1
+                    }
+                ) {
+                    return true
+                }
+            } else if (target == "jarvis") {
                 if (JARVIS_PHONETIC_VARIANTS.any { clean.contains(it) }) return true
-                val words = clean.split(' ')
                 if (words.any { w ->
                         w.length in 5..8 &&
                             (w.startsWith('j') || w.startsWith('g') || w.startsWith('c')) &&
@@ -526,7 +539,6 @@ class VoiceInputManager(
                     return true
                 }
             } else if (target.length >= 4) {
-                val words = clean.split(' ')
                 val maxDist = if (target.length >= 6) 2 else 1
                 if (words.any { w -> editDistance(w, target) <= maxDist }) return true
             }

@@ -33,6 +33,16 @@ sealed interface FastIntentResult {
         val customRule: String,
         val isReset: Boolean = false
     ) : FastIntentResult
+    data class SetLimitsVoice(
+        val dailyLimitMin: Int? = null,
+        val instaLimitMin: Int? = null,
+        val quietStartHour: Int? = null,
+        val quietEndHour: Int? = null,
+        val queryOnly: Boolean = false
+    ) : FastIntentResult
+    data class AddVoiceReminder(val title: String, val minutesFromNow: Int) : FastIntentResult
+    data class AddVoiceTodo(val title: String) : FastIntentResult
+    data object ListVoiceTodosAndReminders : FastIntentResult
     data class ReplayTrainedTask(val taskId: Long) : FastIntentResult
     data object TriggerSos : FastIntentResult
     data object NotMatched : FastIntentResult
@@ -62,8 +72,14 @@ class FastIntentRouter(
             }
         }
 
-        // 2b. Teach Speaking Style / Local Language / Hinglish Reset
+        // 2b. Voice Language / Speaking Style control
         parseSpeakingStyleVoiceCommand(text)?.let { return it }
+
+        // 2c. Voice Limits & Quiet Hours control
+        parseLimitsVoiceCommand(text)?.let { return it }
+
+        // 2d. Voice To-Do & Reminders control
+        parseTodoOrReminderVoiceCommand(text)?.let { return it }
 
         // 3. Check Learned Trained Tasks FIRST (ultra-fast zero-LLM replay!)
         val trainedTasks = dao.getAllTrainedTasks()
@@ -107,14 +123,14 @@ class FastIntentRouter(
         if (lower.containsAny("shortcut pin", "home screen shortcut")) {
             val ok = deviceTools.pinJarvisQuickShortcut()
             return FastIntentResult.Handled(
-                if (ok) "होम स्क्रीन पर Jarvis शॉर्टकट पिन करने का ऑप्शन भेज दिया!" else "शॉर्टकट पिन सपोर्ट नहीं है।",
+                if (ok) "होम स्क्रीन पर SAIM शॉर्टकट पिन करने का ऑप्शन भेज दिया!" else "शॉर्टकट पिन सपोर्ट नहीं है।",
                 SituationMood.DESIGN
             )
         }
-        if (lower.containsAny("wallpaper badlo", "jarvis wallpaper")) {
+        if (lower.containsAny("wallpaper badlo", "saim wallpaper", "jarvis wallpaper")) {
             val ok = deviceTools.setJarvisWallpaper()
             return FastIntentResult.Handled(
-                if (ok) "वॉलपेपर जार्विस थीम पर सेट कर दिया!" else "वॉलपेपर सेट नहीं हो पाया।",
+                if (ok) "वॉलपेपर SAIM थीम पर सेट कर दिया!" else "वॉलपेपर सेट नहीं हो पाया।",
                 SituationMood.DESIGN
             )
         }
@@ -151,17 +167,7 @@ class FastIntentRouter(
             return FastIntentResult.Handled(msg, SituationMood.BATTERY)
         }
 
-        // 7. Notifications read / dismiss
-        if (lower.containsAny("notifications padho", "notification padho", "kya notification aaya", "read notifications")) {
-            val summary = JarvisNotif.buildReadableSummary()
-            return FastIntentResult.Handled(summary, SituationMood.NOTIFICATION)
-        }
-        if (lower.containsAny("notifications hatao", "dismiss all", "sab notification clear")) {
-            JarvisNotif.instance?.cancelAllNotifications()
-            return FastIntentResult.Handled("सारी क्लियर होने वाली नोटिफिकेशन्स हटा दीं।", SituationMood.SUCCESS)
-        }
-
-        // 8. Torch / Flashlight / Brightness / Rotation / DND
+        // 7. Torch / Flashlight / Brightness / Rotation / DND
         if (lower.containsAny("torch on", "torch jalao", "flashlight on", "light jalao")) {
             setTorch(true)
             return FastIntentResult.Handled("टॉर्च ऑन कर दी।", SituationMood.SUCCESS)
@@ -195,7 +201,7 @@ class FastIntentRouter(
             return FastIntentResult.Handled(msg, if (ok) SituationMood.SUCCESS else SituationMood.CAUTION)
         }
 
-        // 9. Volume / Media
+        // 8. Volume / Media
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         if (am != null && lower.containsAny("volume badhao", "awaaz badhao", "volume up")) {
             am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
@@ -214,7 +220,7 @@ class FastIntentRouter(
             return FastIntentResult.Handled("म्यूज़िक टॉगल कर दिया।", SituationMood.MUSIC)
         }
 
-        // 10. Floating Overlay & Orb Appearance voice adjustments
+        // 9. Floating Overlay & Orb Appearance voice adjustments
         if (lower.containsAny("floating orb on", "overlay on", "floating orb chalao")) {
             configStore.updateConfig { it.copy(overlay = it.overlay.copy(enabled = true)) }
             OrbStateBus.updateOverlaySettings { it.copy(enabled = true) }
@@ -268,7 +274,7 @@ class FastIntentRouter(
             return FastIntentResult.Handled("फ्लोटिंग ऑर्ब को हल्का ट्रांसपेरेंट कर दिया।", SituationMood.DESIGN)
         }
 
-        // 11. Global navigation
+        // 10. Global navigation
         if (lower == "back" || lower == "back jao" || lower == "peeche jao") {
             JarvisAccess.instance?.globalActionByName("BACK")
             return FastIntentResult.Handled("पीछे आ गए।", SituationMood.PHONE_AGENT)
@@ -278,7 +284,7 @@ class FastIntentRouter(
             return FastIntentResult.Handled("होम स्क्रीन पर आ गए।", SituationMood.PHONE_AGENT)
         }
 
-        // 12. Direct Open App ("WhatsApp kholo", "YouTube kholo", "open Instagram")
+        // 11. Direct Open App ("WhatsApp kholo", "YouTube kholo", "open Instagram")
         val openMatch = Regex("^(?:open|kholo|chalao)\\s+(.+)|(.+?)\\s+(?:kholo|open karo|chalao)$", RegexOption.IGNORE_CASE).find(text)
         if (openMatch != null) {
             val appName = (openMatch.groupValues[1].ifBlank { openMatch.groupValues[2] }).trim()
@@ -292,7 +298,7 @@ class FastIntentRouter(
             }
         }
 
-        // 13. Quick Greetings (English + Hinglish + Hindi Devanagari STT)
+        // 12. Quick Greetings (English + Hinglish + Hindi Devanagari STT)
         if (isQuickGreeting(text)) {
             return FastIntentResult.Handled("अरे बढ़िया यार! बताओ आज क्या करना है?", SituationMood.HAPPY)
         }
@@ -335,10 +341,14 @@ class FastIntentRouter(
 
     companion object {
         private val QUICK_GREETINGS = setOf(
-            "hi", "hii", "hello", "hey", "hey jarvis", "hi jarvis", "hello jarvis",
+            "hi", "hii", "hello", "hey",
+            "hey saim", "hi saim", "hello saim",
+            "hey jarvis", "hi jarvis", "hello jarvis",
             "namaste", "namaskar", "kaise ho", "kya haal hai",
             "हेलो", "हलो", "हैलो", "हाय", "नमस्ते", "नमस्कार",
-            "कैसे हो", "क्या हाल है", "हे जार्विस", "हेलो जार्विस", "हाय जार्विस"
+            "कैसे हो", "क्या हाल है",
+            "हे सैम", "हेलो सैम", "हाय सैम",
+            "हे जार्विस", "हेलो जार्विस", "हाय जार्विस"
         )
 
         fun isQuickGreeting(rawText: String): Boolean {
@@ -364,19 +374,39 @@ class FastIntentRouter(
             }
 
             val presetMatch = when {
-                lower.containsAny("bhojpuri me bolo", "bhojpuri style", "bhojpuri seekho") -> SpeakingStylePreset.BHOJPURI.key
-                lower.containsAny("haryanvi me bolo", "haryanvi style", "desi style me bolo", "haryanvi seekho") -> SpeakingStylePreset.HARYANVI.key
-                lower.containsAny("punjabi me bolo", "punjabi style", "punjabi seekho") -> SpeakingStylePreset.PUNJABI_MIX.key
-                lower.containsAny("bambaiya me bolo", "tapori style", "tapori me bolo") -> SpeakingStylePreset.BAMBAIYA.key
-                lower.containsAny("marathi me bolo", "marathi style", "marathi seekho") -> SpeakingStylePreset.MARATHI_MIX.key
-                lower.containsAny("pure hindi me bolo", "shuddh hindi me bolo") -> SpeakingStylePreset.SHUDDH_HINDI.key
-                lower.containsAny("hinglish me bolo", "hinglish style") -> SpeakingStylePreset.HINGLISH_NATURAL.key
+                lower.containsAny("english me bolo", "english style", "speak in english", "angrezi me bolo", "english language") ->
+                    SpeakingStylePreset.ENGLISH_NATURAL.key
+                lower.containsAny("bhojpuri me bolo", "bhojpuri style", "bhojpuri seekho") ->
+                    SpeakingStylePreset.BHOJPURI.key
+                lower.containsAny("haryanvi me bolo", "haryanvi style", "desi style me bolo", "haryanvi seekho") ->
+                    SpeakingStylePreset.HARYANVI.key
+                lower.containsAny("punjabi me bolo", "punjabi style", "punjabi seekho") ->
+                    SpeakingStylePreset.PUNJABI_MIX.key
+                lower.containsAny("bambaiya me bolo", "tapori style", "tapori me bolo") ->
+                    SpeakingStylePreset.BAMBAIYA.key
+                lower.containsAny("marathi me bolo", "marathi style", "marathi seekho") ->
+                    SpeakingStylePreset.MARATHI_MIX.key
+                lower.containsAny("pure hindi me bolo", "shuddh hindi me bolo", "hindi me bolo") ->
+                    SpeakingStylePreset.SHUDDH_HINDI.key
+                lower.containsAny("hinglish me bolo", "hinglish style") ->
+                    SpeakingStylePreset.HINGLISH_NATURAL.key
                 else -> null
+            }
+
+            val langMatch = Regex("(?i)\\b(gujarati|tamil|telugu|kannada|malayalam|bengali|bangla|rajasthani|odia|urdu)\\b").find(lower)
+            if (presetMatch == null && langMatch != null && lower.containsAny("me bolo", "language", "bhasha", "baat karo")) {
+                val lang = langMatch.groupValues[1].replaceFirstChar { it.uppercase() }
+                return FastIntentResult.TeachSpeakingStyle(
+                    presetKey = SpeakingStylePreset.CUSTOM_LOCAL.key,
+                    customRule = "Speak primarily in natural conversational $lang mixed smoothly with simple everyday words.",
+                    isReset = false
+                )
             }
 
             val teachTriggers = listOf(
                 "bolne ka tareeka", "bolne ka tarika", "bolne ka style", "local bhasha",
-                "meri bhasha", "aise bola karo", "is tarah bolo", "ise aise bolo"
+                "meri bhasha", "aise bola karo", "is tarah bolo", "ise aise bolo",
+                "language badlo", "bhasha badlo", "language change"
             )
             val hasTeachTrigger = teachTriggers.any { lower.contains(it) }
             if (presetMatch == null && !hasTeachTrigger) return null
@@ -385,13 +415,100 @@ class FastIntentRouter(
             for (t in teachTriggers) {
                 custom = custom.replace(Regex("(?i)${Regex.escape(t)}"), "")
             }
-            custom = custom.replace(Regex("(?i)^[:\\s,-]*(seekho|badlo|set karo|sikhao|ye hai|ki)?[:\\s,-]*"), "").trim()
+            custom = custom.replace(Regex("(?i)^[:\\s,-]*(seekho|badlo|set karo|karo|sikhao|ye hai|ki)?[:\\s,-]*"), "").trim()
 
             return FastIntentResult.TeachSpeakingStyle(
                 presetKey = presetMatch ?: SpeakingStylePreset.CUSTOM_LOCAL.key,
                 customRule = custom,
                 isReset = false
             )
+        }
+
+        fun parseLimitsVoiceCommand(rawText: String): FastIntentResult.SetLimitsVoice? {
+            val lower = rawText.trim().lowercase()
+
+            if (lower.containsAny("limits batao", "limit batao", "meri limit kya", "quiet hours batao", "check limits")) {
+                return FastIntentResult.SetLimitsVoice(queryOnly = true)
+            }
+
+            // Daily / screen limit: "daily limit 2 ghante" / "screen limit 180 minute"
+            val dailyRegex = Regex("(?i)(?:daily|screen)\\s*limit\\s*(?:set|karo|kar do|rakh do)?\\s*(\\d+)\\s*(ghante|ghanta|hour|hours|hr|hrs|min|minute|minutes)?")
+            dailyRegex.find(lower)?.let { m ->
+                val rawNum = m.groupValues[1].toIntOrNull() ?: return@let
+                val unit = m.groupValues[2]
+                val mins = if (unit.startsWith("g") || unit.startsWith("h")) rawNum * 60 else rawNum
+                return FastIntentResult.SetLimitsVoice(dailyLimitMin = mins.coerceIn(30, 720))
+            }
+
+            // Insta limit: "insta limit 30 minute" / "instagram limit 1 hour"
+            val instaRegex = Regex("(?i)(?:insta|instagram)\\s*limit\\s*(?:set|karo|kar do|rakh do)?\\s*(\\d+)\\s*(ghante|ghanta|hour|hours|hr|hrs|min|minute|minutes)?")
+            instaRegex.find(lower)?.let { m ->
+                val rawNum = m.groupValues[1].toIntOrNull() ?: return@let
+                val unit = m.groupValues[2]
+                val mins = if (unit.startsWith("g") || unit.startsWith("h")) rawNum * 60 else rawNum
+                return FastIntentResult.SetLimitsVoice(instaLimitMin = mins.coerceIn(10, 360))
+            }
+
+            // Quiet hours off
+            if (lower.containsAny("quiet hours off", "quiet hours band", "silent hours off")) {
+                return FastIntentResult.SetLimitsVoice(quietStartHour = 0, quietEndHour = 0)
+            }
+
+            // Quiet hours: "quiet hours 11 se 7 kar do" or "quiet hours 23 to 7"
+            val quietRegex = Regex("(?i)(?:quiet|silent)\\s*hours\\s*(?:set|karo|kar do)?\\s*(\\d{1,2})\\s*(?:se|to|-)\\s*(\\d{1,2})")
+            quietRegex.find(lower)?.let { m ->
+                var startHr = m.groupValues[1].toIntOrNull()?.coerceIn(0, 23) ?: return@let
+                val endHr = m.groupValues[2].toIntOrNull()?.coerceIn(0, 23) ?: return@let
+                // Natural night shorthand: "11 se 7" -> 23 se 7
+                if (startHr in 8..12 && endHr in 4..10) {
+                    startHr = (startHr + 12) % 24
+                }
+                return FastIntentResult.SetLimitsVoice(quietStartHour = startHr, quietEndHour = endHr)
+            }
+
+            return null
+        }
+
+        fun parseTodoOrReminderVoiceCommand(rawText: String): FastIntentResult? {
+            val text = rawText.trim()
+            val lower = text.lowercase()
+
+            if (lower.containsAny("mere todo", "todo list", "todo batao", "to-do batao", "reminders batao", "mere reminder", "kya yaad dilana", "kya kya yaad")) {
+                return FastIntentResult.ListVoiceTodosAndReminders
+            }
+
+            // Reminder: e.g. "20 minute baad pani peene ka reminder lagao" or "yaad dilana 10 min baad call karna"
+            if (lower.containsAny("reminder", "yaad dila", "remind me")) {
+                val timeMatch = Regex("(?i)(\\d+)\\s*(min|minute|minutes|ghante|ghanta|hour|hours|hr|hrs)").find(lower)
+                val minutes = if (timeMatch != null) {
+                    val v = timeMatch.groupValues[1].toIntOrNull() ?: 15
+                    val u = timeMatch.groupValues[2]
+                    if (u.startsWith("g") || u.startsWith("h")) v * 60 else v
+                } else 15
+
+                var title = text
+                    .replace(Regex("(?i)\\b\\d+\\s*(min|minute|minutes|ghante|ghanta|hour|hours|hr|hrs)\\s*(baad|me|later)?\\b"), " ")
+                    .replace(Regex("(?i)\\b(reminder|remind me|yaad dilana|yaad dila dena|lagao|set karo|karo|kar dena|ka|ki|ke|to|for)\\b"), " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                if (title.isBlank()) title = "Voice Reminder"
+                return FastIntentResult.AddVoiceReminder(title = title, minutesFromNow = minutes.coerceIn(1, 1440))
+            }
+
+            // To-do / Remember voice note
+            val todoTriggers = listOf("todo me jodo", "to-do me jodo", "todo add", "to-do add", "mere todo me", "yaad rakhna", "yaad rakho", "note kar lo")
+            if (todoTriggers.any { lower.contains(it) }) {
+                var title = text
+                for (trig in todoTriggers) {
+                    title = title.replace(Regex("(?i)${Regex.escape(trig)}"), " ")
+                }
+                title = title.replace(Regex("(?i)^[:\\s,-]*(ki)?\\s*"), "").replace(Regex("\\s+"), " ").trim()
+                if (title.isNotBlank()) {
+                    return FastIntentResult.AddVoiceTodo(title = title)
+                }
+            }
+
+            return null
         }
     }
 }

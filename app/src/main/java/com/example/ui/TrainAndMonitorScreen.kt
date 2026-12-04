@@ -18,7 +18,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RemoveRedEye
 import androidx.compose.material.icons.filled.Stop
@@ -50,15 +49,12 @@ import com.example.automation.TaskTrainingManager
 import com.example.data.TrainedTaskEntity
 import com.example.data.TriggerRuleEntity
 import com.example.monitor.PhoneHealthSnapshot
-import com.example.notifications.JarvisNotif
-import com.example.notifications.TrackedNotification
 import com.example.ui.theme.JarvisBackground
 import com.example.ui.theme.JarvisDanger
 import com.example.ui.theme.JarvisSuccess
 import com.example.ui.theme.JarvisSurface
 import com.example.ui.theme.JarvisTextMuted
 import com.example.ui.theme.JarvisTextPrimary
-import com.example.ui.theme.JarvisWarning
 
 @Composable
 fun TrainAndMonitorScreen(
@@ -67,7 +63,6 @@ fun TrainAndMonitorScreen(
     trainedTasks: List<TrainedTaskEntity>,
     liveScreen: LiveScreenState,
     phoneHealth: PhoneHealthSnapshot,
-    notifications: List<TrackedNotification>,
     triggers: List<TriggerRuleEntity>,
     onStartTraining: (String) -> Unit,
     onSaveTraining: (String, String) -> Unit,
@@ -76,7 +71,6 @@ fun TrainAndMonitorScreen(
     onDeleteTask: (Long) -> Unit,
     onAddTrigger: (String, String, String) -> Unit,
     onToggleTrigger: (Long, Boolean) -> Unit,
-    onReadNotifications: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var taskNameInput by remember { mutableStateOf("") }
@@ -112,7 +106,7 @@ fun TrainAndMonitorScreen(
                         )
                     }
                     Text(
-                        text = "1) Voice se 'Train mode on' bolo (ya niche Start dabao).\n2) Koi bhi app khol kar apna task normally operate karo — Jarvis screen dekh ke har step record karega.\n3) Ho jane par 'Train mode off' ya 'Seekh liya' bolo — task save hoke Jarvis normal mode me wapas aa jayega.",
+                        text = "1) Voice se 'Train mode on' bolo (ya niche Start dabao).\n2) Koi bhi app khol kar apna task normally operate karo — SAIM screen dekh ke har step record karega.\n3) Ho jane par 'Train mode off' ya 'Seekh liya' bolo — task save hoke SAIM normal mode me wapas aa jayega.",
                         style = MaterialTheme.typography.bodySmall,
                         color = JarvisTextMuted
                     )
@@ -305,43 +299,7 @@ fun TrainAndMonitorScreen(
             }
         }
 
-        // 4. Smart Notification Digest
-        item {
-            Card(
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = JarvisSurface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Text("SMART NOTIFICATIONS (${notifications.size})", style = MaterialTheme.typography.titleMedium, color = JarvisTextPrimary)
-                        }
-                        OutlinedButton(onClick = onReadNotifications) {
-                            Text("READ", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-                    if (notifications.isEmpty()) {
-                        Text("Koi active notification nahi hai (ya Notification Access Settings me on karo).", style = MaterialTheme.typography.bodySmall, color = JarvisTextMuted)
-                    } else {
-                        notifications.take(5).forEach { n ->
-                            Text(
-                                text = "[${n.priority}] ${n.appName}: ${n.title} — ${n.text.take(48)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (n.priority == "HIGH") JarvisWarning else JarvisTextMuted
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 5. Trigger Engine
+        // 4. Trigger Engine
         item {
             Card(
                 shape = RoundedCornerShape(12.dp),
@@ -361,7 +319,7 @@ fun TrainAndMonitorScreen(
                         OutlinedTextField(
                             value = newTriggerSay,
                             onValueChange = { newTriggerSay = it },
-                            label = { Text("Jarvis bole...") },
+                            label = { Text("SAIM bole...") },
                             modifier = Modifier.weight(1f),
                             singleLine = true
                         )

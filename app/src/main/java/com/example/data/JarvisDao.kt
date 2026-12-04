@@ -58,6 +58,9 @@ interface JarvisDao {
     @Query("SELECT * FROM reminders ORDER BY triggerAtMs ASC")
     fun observeReminders(): Flow<List<ReminderEntity>>
 
+    @Query("SELECT * FROM reminders WHERE isDone = 0 ORDER BY triggerAtMs ASC")
+    suspend fun getPendingReminders(): List<ReminderEntity>
+
     @Insert
     suspend fun insertReminder(reminder: ReminderEntity): Long
 
@@ -70,6 +73,9 @@ interface JarvisDao {
     // Todos
     @Query("SELECT * FROM todos ORDER BY completed ASC, createdAtMs DESC")
     fun observeTodos(): Flow<List<TodoEntity>>
+
+    @Query("SELECT * FROM todos WHERE completed = 0 ORDER BY createdAtMs DESC")
+    suspend fun getPendingTodos(): List<TodoEntity>
 
     @Insert
     suspend fun insertTodo(todo: TodoEntity): Long
