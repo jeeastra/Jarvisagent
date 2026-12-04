@@ -180,13 +180,13 @@ fun SettingsScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 1. Floating Untouchable Overlay Adjuster
+            // 1. Floating Untouchable Rounded-Square Overlay Adjuster
             item {
-                SettingsCard("FLOATING ORB OVERLAY (ALL APPS)") {
+                SettingsCard("FLOATING EYES SQUARE OVERLAY (ALL APPS)") {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("Enable Floating Orb", style = MaterialTheme.typography.bodyMedium, color = JarvisTextPrimary)
-                            Text("Shows over every app as a live HUD orb", style = MaterialTheme.typography.bodySmall, color = JarvisTextMuted)
+                            Text("Enable Floating Square", style = MaterialTheme.typography.bodyMedium, color = JarvisTextPrimary)
+                            Text("Shows over every app as a rounded-corner square matching Home", style = MaterialTheme.typography.bodySmall, color = JarvisTextMuted)
                         }
                         Switch(
                             checked = overlay.enabled,
@@ -234,13 +234,13 @@ fun SettingsScreen(
                         Slider(value = overlay.offsetYFraction, onValueChange = { y -> viewModel.updateOverlay { it.copy(offsetYFraction = y) } }, valueRange = 0f..1f)
                     }
 
-                    Text("Orb Size: ${overlay.sizeDp.toInt()} dp", style = MaterialTheme.typography.bodySmall, color = JarvisTextMuted)
-                    Slider(value = overlay.sizeDp, onValueChange = { s -> viewModel.updateOverlay { it.copy(sizeDp = s) } }, valueRange = 48f..180f)
+                    Text("Square Size: ${overlay.sizeDp.toInt()} dp", style = MaterialTheme.typography.bodySmall, color = JarvisTextMuted)
+                    Slider(value = overlay.sizeDp, onValueChange = { s -> viewModel.updateOverlay { it.copy(sizeDp = s) } }, valueRange = 56f..200f)
 
                     Text("Opacity: ${(overlay.opacity * 100).toInt()}%", style = MaterialTheme.typography.bodySmall, color = JarvisTextMuted)
                     Slider(value = overlay.opacity, onValueChange = { o -> viewModel.updateOverlay { it.copy(opacity = o) } }, valueRange = 0.2f..1.0f)
 
-                    Text("Orb Hue Rotate: ${overlay.hueDegrees.toInt()}°", style = MaterialTheme.typography.bodySmall, color = JarvisTextMuted)
+                    Text("App Accent Hue: ${overlay.hueDegrees.toInt()}°", style = MaterialTheme.typography.bodySmall, color = JarvisTextMuted)
                     Slider(value = overlay.hueDegrees, onValueChange = { h -> viewModel.updateOverlay { it.copy(hueDegrees = h) } }, valueRange = 0f..360f)
                 }
             }

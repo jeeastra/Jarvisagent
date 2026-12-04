@@ -224,6 +224,7 @@ class VoiceOutputManager(
         }
         lastWarningShown = false
         activeVoiceIdOverride = cleanVoice
+        voiceSettingsCache.remove(cleanVoice)
         val isEnglishOnly = latestConfig.speakingLanguageStyle == "ENGLISH_NATURAL"
         val sample = if (isEnglishOnly) {
             "Hello! I am Sam, and my voice is completely ready."
@@ -240,6 +241,8 @@ class VoiceOutputManager(
             VoiceTestResult(false, error ?: "Unknown ElevenLabs error")
         }
     }
+
+    private val voiceSettingsCache = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
 
     suspend fun fetchAvailableVoices(apiKey: String): Result<List<Pair<String, String>>> = withContext(Dispatchers.IO) {
         val cleanKey = cleanSecret(apiKey)
@@ -264,7 +267,11 @@ class VoiceOutputManager(
                         val id = obj.optString("voice_id").trim()
                         val name = obj.optString("name").trim()
                         val cat = obj.optString("category").trim()
+                        val settingsObj = obj.optJSONObject("settings")
                         if (id.isNotBlank()) {
+                            if (settingsObj != null) {
+                                voiceSettingsCache[id] = settingsObj
+                            }
                             list.add(id to if (cat.isNotBlank()) "$name ($cat)" else name)
                         }
                     }
@@ -280,6 +287,27 @@ class VoiceOutputManager(
         }
     }
 
+    private fun resolveVoiceSettings(voiceId: String, apiKey: String): JSONObject? {
+        voiceSettingsCache[voiceId]?.let { return it }
+        return try {
+            val req = Request.Builder()
+                .url("https://api.elevenlabs.io/v1/voices/$voiceId/settings")
+                .header("xi-api-key", apiKey)
+                .header("Accept", "application/json")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val raw = resp.body?.string().orEmpty()
+                val obj = JSONObject(raw)
+                voiceSettingsCache[voiceId] = obj
+                obj
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun fetchElevenLabsAudio(
         text: String,
         voiceId: String,
@@ -291,44 +319,34 @@ class VoiceOutputManager(
         if (cleanKey.isBlank() || cleanVoice.isBlank()) {
             return null to "API Key ya Voice ID khaali hai"
         }
-        val hasDevanagari = text.any { it in '\u0900'..'\u097F' }
-        val langCode = if (!isEnglishOnly || hasDevanagari) "hi" else "en"
 
-        // Use fast eleven_flash_v2_5 with explicit language_code for crisp Hindi/Hinglish/English pronunciation
-        val firstAttempt = callTtsEndpoint(
+        // Fetch the voice's exact studio voice_settings so female/custom timbre matches ElevenLabs web preview identically
+        val nativeSettings = resolveVoiceSettings(cleanVoice, cleanKey)
+
+        // Primary: eleven_multilingual_v2 at full 44.1kHz studio fidelity (NO latency compression, NO forced language_code timbre shift)
+        val studioAttempt = callTtsEndpoint(
             text = text,
             voiceId = cleanVoice,
             apiKey = cleanKey,
-            modelId = "eleven_flash_v2_5",
+            modelId = "eleven_multilingual_v2",
             outputFormat = "mp3_44100_128",
-            languageCode = langCode
+            voiceSettings = nativeSettings
         )
-        if (firstAttempt.first != null) return firstAttempt
+        if (studioAttempt.first != null) return studioAttempt
 
-        val errLower = firstAttempt.second.orEmpty().lowercase()
-        if ("400" in errLower || "403" in errLower || "404" in errLower || "422" in errLower || "model" in errLower || "language" in errLower || "format" in errLower) {
-            // Retry Flash without explicit language_code, then fall back to Multilingual v2
-            val retryFlash = callTtsEndpoint(
+        val errLower = studioAttempt.second.orEmpty().lowercase()
+        if ("400" in errLower || "403" in errLower || "404" in errLower || "422" in errLower || "model" in errLower || "format" in errLower) {
+            val fallbackFlash = callTtsEndpoint(
                 text = text,
                 voiceId = cleanVoice,
                 apiKey = cleanKey,
                 modelId = "eleven_flash_v2_5",
                 outputFormat = "mp3_44100_128",
-                languageCode = null
+                voiceSettings = nativeSettings
             )
-            if (retryFlash.first != null) return retryFlash
-
-            val fallbackAttempt = callTtsEndpoint(
-                text = text,
-                voiceId = cleanVoice,
-                apiKey = cleanKey,
-                modelId = "eleven_multilingual_v2",
-                outputFormat = "mp3_22050_32",
-                languageCode = null
-            )
-            if (fallbackAttempt.first != null) return fallbackAttempt
+            if (fallbackFlash.first != null) return fallbackFlash
         }
-        return firstAttempt
+        return studioAttempt
     }
 
     private fun callTtsEndpoint(
@@ -337,17 +355,16 @@ class VoiceOutputManager(
         apiKey: String,
         modelId: String,
         outputFormat: String,
-        languageCode: String?
+        voiceSettings: JSONObject?
     ): Pair<File?, String?> {
         return try {
-            val url = "https://api.elevenlabs.io/v1/text-to-speech/$voiceId?output_format=$outputFormat&optimize_streaming_latency=2"
+            val url = "https://api.elevenlabs.io/v1/text-to-speech/$voiceId?output_format=$outputFormat"
             val bodyJson = JSONObject().apply {
                 put("text", text)
                 put("model_id", modelId)
-                if (!languageCode.isNullOrBlank()) {
-                    put("language_code", languageCode)
+                if (voiceSettings != null) {
+                    put("voice_settings", voiceSettings)
                 }
-                put("apply_text_normalization", "on")
             }
             val req = Request.Builder()
                 .url(url)
@@ -401,6 +418,15 @@ class VoiceOutputManager(
 
     private suspend fun playMp3File(file: File) {
         val done = CompletableDeferred<Unit>()
+        val pulseJob = scope.launch {
+            var tick = 0f
+            while (!done.isCompleted) {
+                tick += 0.35f
+                val level = (0.42f + 0.38f * kotlin.math.abs(kotlin.math.sin(tick))).coerceIn(0.25f, 0.90f)
+                OrbStateBus.setAudioLevel(level)
+                kotlinx.coroutines.delay(50L)
+            }
+        }
         withContext(Dispatchers.Main) {
             try {
                 mediaPlayer?.release()
@@ -426,6 +452,8 @@ class VoiceOutputManager(
             }
         }
         done.await()
+        pulseJob.cancel()
+        OrbStateBus.setAudioLevel(0f)
     }
 
     private suspend fun speakAndroidTts(text: String, isEnglishOnly: Boolean) {

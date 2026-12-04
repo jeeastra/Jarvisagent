@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.Calendar
+import java.util.concurrent.atomic.AtomicLong
 
 enum class JarvisRunState(val label: String) {
     IDLE("IDLE"),
@@ -18,7 +19,54 @@ enum class JarvisRunState(val label: String) {
 }
 
 /**
- * Situation states for orb animation speed/status (no emojis).
+ * Video-2 expressive eye shapes with natural blinking and saccades.
+ */
+enum class EyePose {
+    CRESCENT_GAZE,
+    WIDE_RINGS,
+    HALF_MOON_BOUNCE,
+    HALF_LID_FOCUSED,
+    CURVED_HAPPY,
+    HOODED_DROOP
+}
+
+/**
+ * Pure glowing white-shadow monochrome visuals rendered strictly above the eyes.
+ */
+enum class TopActionVisual {
+    NONE,
+    SLEEP_ZZZ,
+    WAKE_HALO,
+    LISTENING_EQ,
+    THINKING_CLOUD,
+    SPEAKING_WAVES,
+    TRAINING_REC,
+    SUCCESS_CHECK,
+    PHONE_TAP_SWIPE,
+    OPEN_APP_CARD,
+    CALL_HANDSET,
+    CHAT_BUBBLE_DOTS,
+    ALARM_CLOCK,
+    CALENDAR_TICK,
+    WEATHER_SUN_CLOUD,
+    NEWS_BROADCAST,
+    MUSIC_NOTES,
+    SEARCH_LENS,
+    CAMERA_SHUTTER,
+    VIDEO_PLAY_FILM,
+    CODE_TERMINAL,
+    GEAR_BUILD,
+    BATTERY_BOLT,
+    THERMOMETER,
+    FINANCE_COIN,
+    DESIGN_SPARKLE,
+    SOS_BEACON,
+    CAUTION_HALO,
+    ERROR_ALERT
+}
+
+/**
+ * Situation states for eyes expression & white-shadow action cue (no emojis).
  */
 enum class SituationMood {
     IDLE_DAY,
@@ -99,12 +147,12 @@ enum class SituationMood {
 data class OverlaySettings(
     val enabled: Boolean = false,
     val untouchable: Boolean = true,
-    val sizeDp: Float = 88f,
-    val opacity: Float = 0.92f,
+    val sizeDp: Float = 104f,
+    val opacity: Float = 0.94f,
     val hueDegrees: Float = 0f,
     val positionPreset: String = "TOP_RIGHT",
-    val offsetXFraction: Float = 0.82f,
-    val offsetYFraction: Float = 0.14f,
+    val offsetXFraction: Float = 0.78f,
+    val offsetYFraction: Float = 0.12f,
     val pulseSpeed: Float = 1.0f
 )
 
@@ -115,11 +163,13 @@ data class OrbSnapshot(
     val statusDetail: String = "Ready",
     val liveTranscript: String = "",
     val hueDegrees: Float = 0f,
-    val showOrbInChat: Boolean = true
+    val showOrbInChat: Boolean = true,
+    val wakeSequenceId: Long = 1L
 )
 
 object OrbStateBus {
-    private val _state = MutableStateFlow(OrbSnapshot())
+    private val wakeSeqCounter = AtomicLong(1L)
+    private val _state = MutableStateFlow(OrbSnapshot(wakeSequenceId = 1L))
     val state: StateFlow<OrbSnapshot> = _state.asStateFlow()
 
     private val _overlaySettings = MutableStateFlow(OverlaySettings())
@@ -128,6 +178,11 @@ object OrbStateBus {
     @Volatile
     var latestAudioLevel: Float = 0f
         private set
+
+    fun triggerWakeIntro() {
+        val nextSeq = wakeSeqCounter.incrementAndGet()
+        _state.update { it.copy(wakeSequenceId = nextSeq) }
+    }
 
     fun setRunState(runState: JarvisRunState, detail: String = runState.label) {
         val defaultMood = when (runState) {
@@ -140,20 +195,26 @@ object OrbStateBus {
             JarvisRunState.EXECUTING -> SituationMood.PHONE_AGENT
             JarvisRunState.ERROR -> SituationMood.ERROR
         }
+        val shouldReplayIntro = runState == JarvisRunState.WAKE && _state.value.runState != JarvisRunState.WAKE
+        val nextWakeSeq = if (shouldReplayIntro) wakeSeqCounter.incrementAndGet() else _state.value.wakeSequenceId
         _state.update {
             it.copy(
                 runState = runState,
                 situation = defaultMood,
-                statusDetail = detail
+                statusDetail = detail,
+                wakeSequenceId = nextWakeSeq
             )
         }
     }
 
     fun setSituation(mood: SituationMood, detail: String? = null) {
+        val shouldReplayIntro = mood == SituationMood.WAKE && _state.value.situation != SituationMood.WAKE
+        val nextWakeSeq = if (shouldReplayIntro) wakeSeqCounter.incrementAndGet() else _state.value.wakeSequenceId
         _state.update { current ->
             current.copy(
                 situation = mood,
-                statusDetail = detail ?: current.statusDetail
+                statusDetail = detail ?: current.statusDetail,
+                wakeSequenceId = nextWakeSeq
             )
         }
     }
@@ -178,6 +239,95 @@ object OrbStateBus {
 
     fun setOverlaySettings(settings: OverlaySettings) {
         _overlaySettings.value = settings
+    }
+
+    /**
+     * Maps current SAIM runState + SituationMood to the exact Video-2 EyePose
+     * and the pure White-Shadow TopActionVisual above the eyes.
+     */
+    fun resolveVisualStyle(snapshot: OrbSnapshot): Pair<EyePose, TopActionVisual> {
+        val topVisual = when {
+            snapshot.runState == JarvisRunState.ERROR -> TopActionVisual.ERROR_ALERT
+            snapshot.runState == JarvisRunState.THINKING && snapshot.situation == SituationMood.THINKING -> TopActionVisual.THINKING_CLOUD
+            snapshot.runState == JarvisRunState.LISTENING && snapshot.situation == SituationMood.LISTENING -> TopActionVisual.LISTENING_EQ
+            snapshot.runState == JarvisRunState.TRAINING -> TopActionVisual.TRAINING_REC
+            snapshot.runState == JarvisRunState.WAKE -> TopActionVisual.WAKE_HALO
+            else -> when (snapshot.situation) {
+                SituationMood.IDLE_DAY -> TopActionVisual.NONE
+                SituationMood.IDLE_NIGHT, SituationMood.SLEEPY -> TopActionVisual.SLEEP_ZZZ
+                SituationMood.WAKE, SituationMood.SURPRISED -> TopActionVisual.WAKE_HALO
+                SituationMood.LISTENING -> TopActionVisual.LISTENING_EQ
+                SituationMood.THINKING, SituationMood.CURIOUS, SituationMood.NERD_STUDY -> TopActionVisual.THINKING_CLOUD
+                SituationMood.SPEAKING -> TopActionVisual.SPEAKING_WAVES
+                SituationMood.TRAINING_WATCH, SituationMood.MONITOR_ALERT -> TopActionVisual.TRAINING_REC
+                SituationMood.TRAINING_SAVED, SituationMood.SUCCESS, SituationMood.GRATEFUL,
+                SituationMood.THUMBS_UP, SituationMood.RELIEVED, SituationMood.SALUTE -> TopActionVisual.SUCCESS_CHECK
+                SituationMood.PHONE_AGENT, SituationMood.TAP, SituationMood.TYPE,
+                SituationMood.SCROLL, SituationMood.CLIPBOARD -> TopActionVisual.PHONE_TAP_SWIPE
+                SituationMood.OPEN_APP -> TopActionVisual.OPEN_APP_CARD
+                SituationMood.CALL -> TopActionVisual.CALL_HANDSET
+                SituationMood.CHAT_MSG, SituationMood.NOTIFICATION -> TopActionVisual.CHAT_BUBBLE_DOTS
+                SituationMood.ALARM_TIMER -> TopActionVisual.ALARM_CLOCK
+                SituationMood.CALENDAR -> TopActionVisual.CALENDAR_TICK
+                SituationMood.WEATHER, SituationMood.MORNING_SUN -> TopActionVisual.WEATHER_SUN_CLOUD
+                SituationMood.NEWS -> TopActionVisual.NEWS_BROADCAST
+                SituationMood.MUSIC, SituationMood.JOY_LAUGH, SituationMood.CLAP -> TopActionVisual.MUSIC_NOTES
+                SituationMood.SEARCH, SituationMood.TRAVEL -> TopActionVisual.SEARCH_LENS
+                SituationMood.CAMERA, SituationMood.VISION -> TopActionVisual.CAMERA_SHUTTER
+                SituationMood.YOUTUBE, SituationMood.GAME -> TopActionVisual.VIDEO_PLAY_FILM
+                SituationMood.CODE, SituationMood.GITHUB_COMMIT -> TopActionVisual.CODE_TERMINAL
+                SituationMood.GITHUB_BUILD, SituationMood.SETTINGS_GEAR -> TopActionVisual.GEAR_BUILD
+                SituationMood.BATTERY, SituationMood.CHARGING, SituationMood.STORAGE, SituationMood.FITNESS -> TopActionVisual.BATTERY_BOLT
+                SituationMood.TEMPERATURE -> TopActionVisual.THERMOMETER
+                SituationMood.FINANCE, SituationMood.SHOPPING -> TopActionVisual.FINANCE_COIN
+                SituationMood.DESIGN, SituationMood.HAPPY, SituationMood.EXCITED,
+                SituationMood.LOVE_WARM, SituationMood.PROUD, SituationMood.FIRE_HYPE,
+                SituationMood.MIND_BLOWN, SituationMood.COOL, SituationMood.PLAYFUL,
+                SituationMood.WINK, SituationMood.SHY_SWEET, SituationMood.FOOD -> TopActionVisual.DESIGN_SPARKLE
+                SituationMood.SOS_SIREN -> TopActionVisual.SOS_BEACON
+                SituationMood.CAUTION, SituationMood.DETERMINED -> TopActionVisual.CAUTION_HALO
+                SituationMood.ERROR, SituationMood.SHOCKED, SituationMood.EMPATHETIC, SituationMood.SAD_COMFORT -> TopActionVisual.ERROR_ALERT
+                SituationMood.FOCUSED, SituationMood.STEALTH -> TopActionVisual.NONE
+            }
+        }
+
+        val eyePose = when {
+            snapshot.runState == JarvisRunState.ERROR -> EyePose.HOODED_DROOP
+            snapshot.runState == JarvisRunState.LISTENING -> EyePose.WIDE_RINGS
+            snapshot.runState == JarvisRunState.WAKE -> EyePose.WIDE_RINGS
+            snapshot.runState == JarvisRunState.THINKING -> EyePose.HALF_LID_FOCUSED
+            snapshot.runState == JarvisRunState.TRAINING -> EyePose.HALF_LID_FOCUSED
+            snapshot.runState == JarvisRunState.SPEAKING -> EyePose.HALF_MOON_BOUNCE
+            else -> when (snapshot.situation) {
+                SituationMood.WAKE, SituationMood.LISTENING, SituationMood.SURPRISED,
+                SituationMood.MIND_BLOWN, SituationMood.SOS_SIREN, SituationMood.SHOCKED,
+                SituationMood.CAMERA, SituationMood.VISION -> EyePose.WIDE_RINGS
+
+                SituationMood.HAPPY, SituationMood.JOY_LAUGH, SituationMood.EXCITED,
+                SituationMood.LOVE_WARM, SituationMood.GRATEFUL, SituationMood.THUMBS_UP,
+                SituationMood.CLAP, SituationMood.TRAINING_SAVED, SituationMood.SUCCESS,
+                SituationMood.PROUD, SituationMood.RELIEVED, SituationMood.MORNING_SUN -> EyePose.CURVED_HAPPY
+
+                SituationMood.SPEAKING, SituationMood.MUSIC, SituationMood.PLAYFUL,
+                SituationMood.WINK, SituationMood.COOL, SituationMood.FIRE_HYPE,
+                SituationMood.SHY_SWEET, SituationMood.GAME -> EyePose.HALF_MOON_BOUNCE
+
+                SituationMood.THINKING, SituationMood.FOCUSED, SituationMood.TRAINING_WATCH,
+                SituationMood.CODE, SituationMood.GITHUB_COMMIT, SituationMood.GITHUB_BUILD,
+                SituationMood.PHONE_AGENT, SituationMood.TAP, SituationMood.TYPE,
+                SituationMood.SCROLL, SituationMood.SETTINGS_GEAR, SituationMood.SEARCH,
+                SituationMood.CALENDAR, SituationMood.DETERMINED, SituationMood.STEALTH,
+                SituationMood.NERD_STUDY, SituationMood.SALUTE -> EyePose.HALF_LID_FOCUSED
+
+                SituationMood.IDLE_NIGHT, SituationMood.SLEEPY, SituationMood.EMPATHETIC,
+                SituationMood.SAD_COMFORT, SituationMood.ERROR, SituationMood.CAUTION,
+                SituationMood.TEMPERATURE -> EyePose.HOODED_DROOP
+
+                else -> EyePose.CRESCENT_GAZE
+            }
+        }
+
+        return eyePose to topVisual
     }
 
     fun resolveSituationMood(text: String, isUser: Boolean = false): SituationMood {

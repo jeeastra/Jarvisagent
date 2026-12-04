@@ -168,4 +168,36 @@ class JarvisCoreUnitTest {
     fun continuousListening_allowsFourSilentAttempts() {
         assertEquals(4, com.example.voice.VoiceInputManager.MAX_SILENT_LISTEN_RETRIES)
     }
+
+    @Test
+    fun eyePoseAndTopActionVisual_mapCleanlyForStates() {
+        val thinkingSnap = com.example.orb.OrbSnapshot(
+            runState = com.example.orb.JarvisRunState.THINKING,
+            situation = SituationMood.THINKING
+        )
+        val (thinkEyes, thinkTop) = OrbStateBus.resolveVisualStyle(thinkingSnap)
+        assertEquals(com.example.orb.EyePose.HALF_LID_FOCUSED, thinkEyes)
+        assertEquals(com.example.orb.TopActionVisual.THINKING_CLOUD, thinkTop)
+
+        val listeningSnap = com.example.orb.OrbSnapshot(
+            runState = com.example.orb.JarvisRunState.LISTENING,
+            situation = SituationMood.LISTENING
+        )
+        val (listenEyes, listenTop) = OrbStateBus.resolveVisualStyle(listeningSnap)
+        assertEquals(com.example.orb.EyePose.WIDE_RINGS, listenEyes)
+        assertEquals(com.example.orb.TopActionVisual.LISTENING_EQ, listenTop)
+
+        val musicSnap = com.example.orb.OrbSnapshot(
+            runState = com.example.orb.JarvisRunState.SPEAKING,
+            situation = SituationMood.MUSIC
+        )
+        val (musicEyes, musicTop) = OrbStateBus.resolveVisualStyle(musicSnap)
+        assertEquals(com.example.orb.EyePose.HALF_MOON_BOUNCE, musicEyes)
+        assertEquals(com.example.orb.TopActionVisual.MUSIC_NOTES, musicTop)
+
+        val initialSeq = OrbStateBus.state.value.wakeSequenceId
+        OrbStateBus.setRunState(com.example.orb.JarvisRunState.IDLE)
+        OrbStateBus.setRunState(com.example.orb.JarvisRunState.WAKE)
+        assertTrue(OrbStateBus.state.value.wakeSequenceId > initialSeq)
+    }
 }

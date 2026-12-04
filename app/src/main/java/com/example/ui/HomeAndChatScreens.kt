@@ -118,14 +118,14 @@ fun HomeScreen(
                 modifier = Modifier.testTag("toggle_floating_orb_chip"),
                 label = {
                     Text(
-                        text = if (config.overlay.enabled) "ORB FLOAT: ON" else "ORB FLOAT: OFF",
+                        text = if (config.overlay.enabled) "FLOAT SQUARE: ON" else "FLOAT SQUARE: OFF",
                         style = MaterialTheme.typography.labelSmall
                     )
                 },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Default.Layers,
-                        contentDescription = "Floating Orb Toggle",
+                        contentDescription = "Floating Square Overlay Toggle",
                         modifier = Modifier.size(16.dp)
                     )
                 },
@@ -137,17 +137,18 @@ fun HomeScreen(
             )
         }
 
-        // Big 60fps 3D Holographic Orb in the center
+        // Expressive SAIM Eyes inside rounded-corner black square (identical to overlay)
         Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
             contentAlignment = Alignment.Center
         ) {
             JarvisOrbCanvas(
                 snapshot = orbState,
                 modifier = Modifier
-                    .fillMaxSize(0.92f)
+                    .fillMaxSize(0.88f)
                     .testTag("main_jarvis_orb"),
                 onTap = onOrbTap
             )
