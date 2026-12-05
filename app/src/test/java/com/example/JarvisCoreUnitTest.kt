@@ -332,4 +332,59 @@ class JarvisCoreUnitTest {
         assertEquals(com.example.orb.HandGesture.NUMBER_COUNT, OrbStateBus.state.value.handGesture)
         assertEquals(4, OrbStateBus.state.value.handNumber)
     }
+
+    @Test
+    fun learnedRule_parsesOutputAndBehaviorRulesWithoutDomainHardcoding() {
+        // Teaching output format must be recognized as TeachLearnedRule & NOT misrouted as NotificationReadQuery
+        val notifRule = "notification puri nahi bolni, kewal app ka nam batana hai"
+        val parsedNotifRule = com.example.ai.FastIntentRouter.parseLearnedRuleCommand(notifRule)
+        assertTrue(parsedNotifRule is com.example.ai.FastIntentResult.TeachLearnedRule)
+        assertTrue(!com.example.ai.FastIntentRouter.isNotificationReadQuery(notifRule))
+
+        val shortRule = com.example.ai.FastIntentRouter.parseLearnedRuleCommand("ab se jawab chhota diya karo")
+        assertTrue(shortRule is com.example.ai.FastIntentResult.TeachLearnedRule)
+
+        val calRule = com.example.ai.FastIntentRouter.parseLearnedRuleCommand("calendar me sirf time batana, description mat bolna")
+        assertTrue(calRule is com.example.ai.FastIntentResult.TeachLearnedRule)
+
+        val listRules = com.example.ai.FastIntentRouter.parseLearnedRuleCommand("mere rules batao")
+        assertTrue(listRules is com.example.ai.FastIntentResult.ListLearnedRules)
+
+        val clearRules = com.example.ai.FastIntentRouter.parseLearnedRuleCommand("saare rules hatao")
+        assertTrue(clearRules is com.example.ai.FastIntentResult.ClearLearnedRules)
+
+        // Normal execution commands must NOT be misclassified as learned rules
+        assertEquals(null, com.example.ai.FastIntentRouter.parseLearnedRuleCommand("mere notifications padh ke batao"))
+        assertEquals(null, com.example.ai.FastIntentRouter.parseLearnedRuleCommand("alarm 7 baje lagao"))
+        assertEquals(null, com.example.ai.FastIntentRouter.parseLearnedRuleCommand("whatsapp kholo aur amit ko hi bhejo"))
+    }
+
+    @Test
+    fun phoneAgent_detectsDirectAndPingPongLoops() {
+        val pingPongHistory = listOf(
+            com.example.automation.AgentStepRecord("tap", "tap:search", hashBefore = 100, hashAfter = 200, succeeded = true),
+            com.example.automation.AgentStepRecord("back", "back", hashBefore = 200, hashAfter = 100, succeeded = true),
+            com.example.automation.AgentStepRecord("tap", "tap:search", hashBefore = 100, hashAfter = 200, succeeded = true)
+        )
+        val caughtPingPong = com.example.automation.PhoneAgentLoop.detectLoopCycle(
+            history = pingPongHistory,
+            candidateAction = "back",
+            candidateTargetKey = "back",
+            currentHash = 200
+        )
+        assertNotNull(caughtPingPong)
+
+        // Forward progression (tap Search -> type Amit -> tap Amit) must NOT trigger loop halt
+        val normalHistory = listOf(
+            com.example.automation.AgentStepRecord("tap", "tap:search", hashBefore = 100, hashAfter = 200, succeeded = true),
+            com.example.automation.AgentStepRecord("type", "type:amit", hashBefore = 200, hashAfter = 300, succeeded = true)
+        )
+        val noLoop = com.example.automation.PhoneAgentLoop.detectLoopCycle(
+            history = normalHistory,
+            candidateAction = "tap",
+            candidateTargetKey = "tap:amit",
+            currentHash = 300
+        )
+        assertEquals(null, noLoop)
+    }
 }

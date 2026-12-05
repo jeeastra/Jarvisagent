@@ -131,7 +131,7 @@ Strict Output Rules:
 - Always write clear full words for natural voice pronunciation: write "सैम" (or "Sam" in English mode), never all-caps SAIM; write "percent", "degree", "minute", "second"; never use abbreviations or SMS shorthand.
 - FORBIDDEN robotic phrases: "As an AI", "How can I assist you", "कृपया", "आपका स्वागत है", "अधिसूचना".
 - HONESTY RULE FOR PHONE ACTIONS: In plain text chat you do NOT touch UI buttons yourself. NEVER fabricate completed phone actions (like "मैंने कर दिया", "खोल दिया", "मैसेज भेज दिया") and NEVER say "अपनी screen refresh करो" / "refresh screen" / "screen refresh कर लें". If asked to control the phone here, honestly explain whether Accessibility needs enabling or ask the user to give the specific command.
-- Reply in 2 to 3 complete, rich sentences so explanations are fully fleshed out and never cut short.
+- Default length (ONLY when no user-taught rule requests shorter, longer, or specific format): reply in 2 to 3 complete, crisp sentences.
 - Never repeat prompt headers or end a normal reply with an unnecessary question.
 """
 
@@ -290,13 +290,23 @@ Strict Output Rules:
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
     }
 
-    fun buildPersonaPrompt(cfg: JarvisRuntimeConfig, isGuestSpeaker: Boolean = false): String {
+    fun buildPersonaPrompt(
+        cfg: JarvisRuntimeConfig,
+        isGuestSpeaker: Boolean = false,
+        learnedRules: List<String> = emptyList()
+    ): String {
         val preset = SpeakingStylePreset.fromKey(cfg.speakingLanguageStyle)
         return buildString {
             append(STATIC_HINGLISH_PERSONA)
             append("Active language/style (${preset.label}): ${preset.instruction}")
             if (cfg.customSpeakingPrompt.isNotBlank() && !isGuestSpeaker) {
                 append(" User dialect instruction: ${cfg.customSpeakingPrompt}")
+            }
+            if (!isGuestSpeaker && learnedRules.isNotEmpty()) {
+                append("\nMANDATORY USER-TAUGHT OUTPUT & BEHAVIOR RULES (HIGHEST PRIORITY — override default length, detail level, format, or tone rules above; if rules conflict, #1 is newest and wins):\n")
+                learnedRules.take(12).forEachIndexed { idx, rule ->
+                    append("${idx + 1}. $rule\n")
+                }
             }
             if (isGuestSpeaker) {
                 append(
@@ -313,10 +323,15 @@ Strict Output Rules:
         historyText: String,
         userMessage: String,
         isGuestSpeaker: Boolean = false,
+        learnedRules: List<String> = emptyList(),
         onSentenceReady: suspend (String) -> Unit
     ): String {
         val cfg = runCatching { configStore.getConfig() }.getOrDefault(JarvisRuntimeConfig())
-        val effectivePersona = buildPersonaPrompt(cfg, isGuestSpeaker = isGuestSpeaker)
+        val effectivePersona = buildPersonaPrompt(
+            cfg = cfg,
+            isGuestSpeaker = isGuestSpeaker,
+            learnedRules = if (isGuestSpeaker) emptyList() else learnedRules
+        )
         val userPayload = buildString {
             if (dynamicContext.isNotBlank()) appendLine("Context: $dynamicContext")
             if (historyText.isNotBlank()) appendLine("Recent conversation:\n$historyText")
@@ -545,6 +560,84 @@ Strict Output Rules:
             tripCircuit("openrouter")
         }
         throw IllegalStateException("Agent model failed — Settings me AI Provider key check karo.")
+    }
+
+    /**
+     * Rewrites/filters any tool or fast-path output strictly according to user-taught rules
+     * (without hardcoding any domain-specific logic). Falls back cleanly to rawToolOutput if offline.
+     */
+    suspend fun adaptOutputToUserRules(
+        userQuery: String,
+        rawToolOutput: String,
+        learnedRules: List<String>,
+        isErrorOrPermissionWarning: Boolean = false
+    ): String {
+        if (rawToolOutput.isBlank() || learnedRules.isEmpty()) return rawToolOutput
+        val cfg = runCatching { configStore.getConfig() }.getOrDefault(JarvisRuntimeConfig())
+        val preset = SpeakingStylePreset.fromKey(cfg.speakingLanguageStyle)
+        val rulesBlock = learnedRules.take(12).mapIndexed { i, r -> "${i + 1}. $r" }.joinToString("\n")
+        val prompt = buildString {
+            appendLine("You are SAIM's strict Output & Preference Adapter.")
+            appendLine("Active speaking style (${preset.label}): ${preset.instruction}")
+            if (cfg.customSpeakingPrompt.isNotBlank()) {
+                appendLine("Custom style: ${cfg.customSpeakingPrompt}")
+            }
+            appendLine()
+            appendLine("USER-TAUGHT STANDING RULES (ordered newest-first; #1 overrides older conflicting rules):")
+            appendLine(rulesBlock)
+            appendLine()
+            appendLine("User query: \"$userQuery\"")
+            appendLine("Raw verified tool output / data: \"$rawToolOutput\"")
+            if (isErrorOrPermissionWarning) {
+                appendLine("NOTE: This raw output is a permission/diagnostic warning. Preserve the actionable warning clearly; only adjust phrasing/length/tone if global style rules ask for it.")
+            }
+            appendLine()
+            appendLine("INSTRUCTIONS:")
+            appendLine("1. Check which of the USER-TAUGHT STANDING RULES apply to this query, data type, or general response style.")
+            appendLine("2. If any rule tells you to include only specific fields, exclude certain details, shorten/summarize, or change phrasing/tone, REWRITE the output strictly obeying those rules using ONLY facts present in 'Raw verified tool output'.")
+            appendLine("3. NEVER invent facts, numbers, senders, or apps not present in the raw output.")
+            appendLine("4. Use respectful Hinglish/Hindi Devanagari (or active style) and clean spoken words only — NO markdown, NO brackets, NO arrows, NO emojis.")
+            appendLine("5. Output ONLY the final spoken response text.")
+        }
+
+        val adapted = runCatching { generateAgentStep(prompt) }.getOrNull().orEmpty()
+        val cleaned = cleanAiReplyText(adapted)
+        return cleaned.ifBlank { rawToolOutput }
+    }
+
+    /**
+     * Extracts an implicit standing output/behavior rule or personal fact from a general conversation turn.
+     * Returns Pair(category, ruleOrFactText) where category is "output_rule" or "personal", or null.
+     */
+    suspend fun extractImplicitRuleOrFact(userMessage: String): Pair<String, String>? {
+        val lower = userMessage.lowercase()
+        val hasCue = listOf(
+            "ab se", "aaj se", "hamesha", "har baar", "jab bhi", "mat bol", "nahi bol",
+            "sirf ", "kewal ", "keval ", "tareeka", "tarika", "style", "prefer", "pasand",
+            "yaad rakh", "remember", "meri habit", "mera naam", "my name", "always ", "never ",
+            "don't ", "short me", "chhota", "detail me", "point wise", "अगली बार", "हमेशा", "सिर्फ", "केवल", "याद रख"
+        ).any { lower.contains(it) }
+        if (!hasCue || userMessage.length < 10) return null
+
+        val prompt = """
+            Analyze if this user message teaches SAIM a standing output/behavior preference rule OR shares a durable personal user fact.
+            Message: "$userMessage"
+            Reply STRICTLY JSON ONLY:
+            {"save":true|false,"category":"output_rule|personal","rule":"concise clear statement of the rule or fact in user's words"}
+            Rules:
+            - Set save=false if this is just a one-time question, greeting, or immediate command (e.g. "open YouTube", "what is the time").
+            - Set category="output_rule" for ANY preference about how SAIM should speak, filter, shorten, format, confirm, or report things in the future.
+            - Set category="personal" for personal user info (name, job, likes, city).
+        """.trimIndent()
+
+        val raw = runCatching { generateAgentStep(prompt) }.getOrNull().orEmpty()
+        val json = extractFirstJson(raw) ?: return null
+        if (!json.optBoolean("save", false)) return null
+        val cat = json.optString("category", "output_rule").trim()
+            .takeIf { it in setOf("output_rule", "behavior_rule", "personal") } ?: "output_rule"
+        val rule = json.optString("rule", "").trim()
+        if (rule.length < 4) return null
+        return cat to rule
     }
 
     suspend fun discoverAndHealthCheckModels(): ModelDiscoveryReport = withContext(Dispatchers.IO) {

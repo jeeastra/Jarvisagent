@@ -514,27 +514,29 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     return@launch
                 }
 
-                // Step 1: Fast Intents (< 5ms, zero LLM!)
+                // Step 1: Fast Intents (< 5ms, zero LLM unless user-taught rules need output adaptation!)
                 when (val fast = fastRouter.tryHandle(text)) {
                     is FastIntentResult.Handled -> {
-                        OrbStateBus.setSituation(fast.mood, detail = fast.spokenReply)
-                        dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = fast.spokenReply))
+                        val finalReply = applyLearnedOutputRulesIfNeeded(text, fast.spokenReply, fast.mood)
+                        OrbStateBus.setSituation(fast.mood, detail = finalReply)
+                        dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = finalReply))
                         dao.insertActivityLog(ActivityLogEntity(category = "VOICE", emoji = "", summary = text))
-                        voiceOut.enqueueSentence(fast.spokenReply)
+                        voiceOut.enqueueSentence(finalReply)
                         return@launch
                     }
                     is FastIntentResult.CreatureDemo -> {
+                        val finalReply = applyLearnedOutputRulesIfNeeded(text, fast.spokenReply, fast.mood)
                         OrbStateBus.triggerCreatureAction(
                             mood = fast.mood,
                             gesture = fast.gesture,
                             number = fast.number,
                             motion = fast.motion,
                             durationMs = fast.durationMs,
-                            detail = fast.detail.ifBlank { fast.spokenReply }
+                            detail = fast.detail.ifBlank { finalReply }
                         )
-                        dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = fast.spokenReply))
+                        dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = finalReply))
                         dao.insertActivityLog(ActivityLogEntity(category = "VOICE", emoji = "", summary = text))
-                        voiceOut.enqueueSentence(fast.spokenReply)
+                        voiceOut.enqueueSentence(finalReply)
                         return@launch
                     }
                     is FastIntentResult.StartTraining -> {
@@ -549,13 +551,54 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         applyTaughtSpeakingStyle(fast.presetKey, fast.customRule, fast.isReset)
                         return@launch
                     }
+                    is FastIntentResult.TeachLearnedRule -> {
+                        saveLearnedRule(fast.ruleText, category = "output_rule")
+                        val confirmMsg = "सीख लिया! अब से मैं इस बात का ध्यान रखूँगा: ${fast.ruleText}"
+                        OrbStateBus.setSituation(SituationMood.SALUTE, detail = "Rule learned")
+                        dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = confirmMsg))
+                        dao.insertActivityLog(ActivityLogEntity(category = "LEARN", emoji = "", summary = "Learned rule: ${fast.ruleText}"))
+                        voiceOut.enqueueSentence(confirmMsg)
+                        return@launch
+                    }
+                    FastIntentResult.ListLearnedRules -> {
+                        val rules = getActiveLearnedRuleTexts()
+                        val msg = if (rules.isEmpty()) {
+                            "अभी तक कोई custom rule या output preference save नहीं है।"
+                        } else {
+                            "मैंने आपकी ये बातें सीख रखी हैं: " + rules.take(6).mapIndexed { i, r -> "${i + 1}. $r" }.joinToString("। ")
+                        }
+                        OrbStateBus.setSituation(SituationMood.FOCUSED, detail = "Learned rules (${rules.size})")
+                        dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
+                        voiceOut.enqueueSentence(msg)
+                        return@launch
+                    }
+                    is FastIntentResult.ClearLearnedRules -> {
+                        val removed = if (fast.query.isBlank()) {
+                            dao.clearLearnedRules()
+                        } else {
+                            dao.forgetMemoryMatching(fast.query)
+                        }
+                        val msg = if (removed > 0) {
+                            "ठीक है, मैंने वह सीख हटा दी है।"
+                        } else {
+                            "ऐसा कोई saved rule नहीं मिला।"
+                        }
+                        OrbStateBus.setSituation(SituationMood.SUCCESS, detail = "Rules updated")
+                        dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
+                        voiceOut.enqueueSentence(msg)
+                        return@launch
+                    }
                     is FastIntentResult.SetLimitsVoice -> {
                         applyVoiceLimits(fast)
                         return@launch
                     }
                     is FastIntentResult.AddVoiceReminder -> {
                         addReminder(fast.title, fast.minutesFromNow)
-                        val msg = "Done! ${fast.minutesFromNow} minute बाद '${fast.title}' का reminder set कर दिया।"
+                        val msg = applyLearnedOutputRulesIfNeeded(
+                            text,
+                            "Done! ${fast.minutesFromNow} minute बाद '${fast.title}' का reminder set कर दिया।",
+                            SituationMood.ALARM_TIMER
+                        )
                         OrbStateBus.setSituation(SituationMood.ALARM_TIMER, detail = fast.title)
                         dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
                         voiceOut.enqueueSentence(msg)
@@ -564,7 +607,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     is FastIntentResult.AddVoiceTodo -> {
                         addTodo(fast.title)
                         dao.insertMemoryFact(MemoryFactEntity(key = "todo_note", value = fast.title))
-                        val msg = "ठीक है, '${fast.title}' मैंने to-do list में याद रख लिया है।"
+                        val msg = applyLearnedOutputRulesIfNeeded(
+                            text,
+                            "ठीक है, '${fast.title}' मैंने to-do list में याद रख लिया है।",
+                            SituationMood.SUCCESS
+                        )
                         OrbStateBus.setSituation(SituationMood.SUCCESS, detail = fast.title)
                         dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
                         voiceOut.enqueueSentence(msg)
@@ -581,7 +628,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                                 add("Reminders में: ${pendingReminders.take(4).joinToString(", ") { it.title }}")
                             }
                         }
-                        val msg = if (parts.isEmpty()) "अभी कोई pending to-do या reminder नहीं है।" else parts.joinToString("। ")
+                        val rawMsg = if (parts.isEmpty()) "अभी कोई pending to-do या reminder नहीं है।" else parts.joinToString("। ")
+                        val msg = applyLearnedOutputRulesIfNeeded(text, rawMsg, SituationMood.CALENDAR)
                         OrbStateBus.setSituation(SituationMood.CALENDAR, detail = "Tasks & Reminders")
                         dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
                         voiceOut.enqueueSentence(msg)
@@ -604,7 +652,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
                 // Usage report
                 if (lower.contains("usage report") || lower.contains("screen time")) {
-                    val report = AiRouter.cleanAiReplyText(monitorManager.buildUsageReportHinglish())
+                    val rawReport = AiRouter.cleanAiReplyText(monitorManager.buildUsageReportHinglish())
+                    val report = applyLearnedOutputRulesIfNeeded(text, rawReport, SituationMood.MONITOR_ALERT)
                     OrbStateBus.setSituation(SituationMood.MONITOR_ALERT)
                     dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = report))
                     voiceOut.enqueueSentence(report)
@@ -621,7 +670,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     val headlines = externalTools.fetchNewsHeadlines()
                     val pendingTodos = dao.getPendingTodos()
                     val todoSummary = if (pendingTodos.isEmpty()) "" else "Aaj ke ${pendingTodos.size} pending kaam bhi hai."
-                    val brief = AiRouter.cleanAiReplyText("Good morning ${config.value.userName}! $wx. $cal. $todoSummary $headlines")
+                    val rawBrief = AiRouter.cleanAiReplyText("Good morning ${config.value.userName}! $wx. $cal. $todoSummary $headlines")
+                    val brief = applyLearnedOutputRulesIfNeeded(text, rawBrief, SituationMood.MORNING_SUN)
                     dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = brief))
                     voiceOut.enqueueSentence(brief.take(320))
                     return@launch
@@ -794,14 +844,17 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 if (isPhoneControlGoal) {
                     OrbStateBus.setRunState(JarvisRunState.THINKING, "Planning phone control...")
                     try {
-                        val result = AiRouter.cleanAiReplyText(
+                        val activeRules = getActiveLearnedRuleTexts()
+                        val rawAgentResult = AiRouter.cleanAiReplyText(
                             phoneAgent.runGoal(
                                 goal = text,
                                 maxSteps = config.value.agentMaxSteps,
+                                learnedRules = activeRules,
                                 onStepNote = { note -> OrbStateBus.setSituation(SituationMood.PHONE_AGENT, detail = note) },
                                 onNeedsRiskConfirmation = { msg -> requestConfirmation(msg) }
                             )
                         ).ifBlank { "Phone control action complete नहीं हो पाया।" }
+                        val result = applyLearnedOutputRulesIfNeeded(text, rawAgentResult, SituationMood.PHONE_AGENT)
                         dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = result))
                         voiceOut.enqueueSentence(result)
                     } catch (e: kotlinx.coroutines.CancellationException) {
@@ -816,18 +869,25 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     return@launch
                 }
 
-                // Step 3: General Streaming Hinglish Chat (with Weather / News Prefetch)
+                // Step 3: General Streaming Hinglish Chat (with Weather / News Prefetch + Learned Rules)
                 OrbStateBus.setRunState(JarvisRunState.THINKING, "Soch raha hu...")
                 try {
                     val prefetched = buildPrefetchIfNeeded(lower)
                     val screen = liveScreen.value
-                    val memFacts = dao.getAllMemoryFacts().take(10).joinToString("; ") { "${it.key}=${it.value}" }
+                    val allFacts = dao.getAllMemoryFacts()
+                    val activeRules = allFacts
+                        .filter { it.category == "output_rule" || it.category == "behavior_rule" }
+                        .map { it.value }
+                    val personalFacts = allFacts
+                        .filter { it.category != "output_rule" && it.category != "behavior_rule" }
+                        .take(10)
+                        .joinToString("; ") { "${it.key}=${it.value}" }
                     val history = dao.getRecentChatMessages(6).reversed().joinToString("\n") { "${it.role}: ${it.text}" }
                     val dynamicCtx = buildString {
                         appendLine("Time: ${java.text.SimpleDateFormat("h:mm a, EEEE", java.util.Locale.getDefault()).format(java.util.Date())}")
                         appendLine("Current screen: ${screen.appLabel} (${screen.packageName}), isHome=${screen.isHomeScreen}")
                         appendLine("User name: ${config.value.userName}")
-                        if (memFacts.isNotBlank()) appendLine("Memory: $memFacts")
+                        if (personalFacts.isNotBlank()) appendLine("User Memory: $personalFacts")
                         if (prefetched.isNotBlank()) appendLine("Prefetched data: $prefetched")
                     }
 
@@ -835,6 +895,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         dynamicContext = dynamicCtx,
                         historyText = history,
                         userMessage = text,
+                        learnedRules = activeRules,
                         onSentenceReady = { sentence ->
                             val cleanSentence = AiRouter.cleanAiReplyText(sentence)
                             if (cleanSentence.isNotBlank()) {
@@ -848,6 +909,19 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
                     OrbStateBus.setSituation(mood, detail = sayText.take(40))
                     dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = sayText))
+
+                    // Automatically extract subtle ongoing rules or personal facts taught in free conversation
+                    viewModelScope.launch(Dispatchers.IO) {
+                        runCatching {
+                            aiRouter.extractImplicitRuleOrFact(text)?.let { (cat, ruleVal) ->
+                                if (cat == "output_rule" || cat == "behavior_rule") {
+                                    saveLearnedRule(ruleVal, category = cat)
+                                } else {
+                                    dao.insertMemoryFact(MemoryFactEntity(key = buildRuleKey(ruleVal, "fact"), value = ruleVal, category = cat))
+                                }
+                            }
+                        }
+                    }
                 } catch (e: Exception) {
                     OrbStateBus.setRunState(JarvisRunState.ERROR, e.message ?: "AI error")
                     val errMsg = "AI response fail hua: ${e.localizedMessage ?: "Network/App Check error"}"
@@ -858,6 +932,68 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 voiceIn.ensureResumeIfConversationIdle(voiceOut.isSpeaking.value)
             }
         }
+    }
+
+    private suspend fun getActiveLearnedRuleTexts(): List<String> {
+        return dao.getAllMemoryFacts()
+            .filter { it.category == "output_rule" || it.category == "behavior_rule" }
+            .map { it.value.trim() }
+            .filter { it.isNotBlank() }
+    }
+
+    private suspend fun applyLearnedOutputRulesIfNeeded(
+        userText: String,
+        rawReply: String,
+        mood: SituationMood
+    ): String {
+        val rules = getActiveLearnedRuleTexts()
+        if (rules.isEmpty() || rawReply.isBlank()) return rawReply
+        return aiRouter.adaptOutputToUserRules(
+            userQuery = userText,
+            rawToolOutput = rawReply,
+            learnedRules = rules,
+            isErrorOrPermissionWarning = (mood == SituationMood.CAUTION)
+        )
+    }
+
+    private suspend fun saveLearnedRule(rawRule: String, category: String = "output_rule") {
+        val clean = rawRule.trim()
+        if (clean.isBlank()) return
+        val newTokens = clean.lowercase().split(Regex("[\\s,।.!?]+")).filter { it.length >= 3 }.toSet()
+        val existingRules = dao.getAllMemoryFacts().filter {
+            it.category == "output_rule" || it.category == "behavior_rule"
+        }
+        // Remove near-duplicate existing rules cleanly so updates override older phrasings cleanly
+        for (old in existingRules) {
+            val oldTokens = old.value.lowercase().split(Regex("[\\s,।.!?]+")).filter { it.length >= 3 }.toSet()
+            val unionSize = (newTokens + oldTokens).size.coerceAtLeast(1)
+            val overlapRatio = (newTokens intersect oldTokens).size.toFloat() / unionSize.toFloat()
+            if (old.value.equals(clean, ignoreCase = true) || overlapRatio >= 0.72f) {
+                dao.deleteMemoryFact(old.id)
+            }
+        }
+        dao.insertMemoryFact(
+            MemoryFactEntity(
+                key = buildRuleKey(clean, prefix = "rule"),
+                value = clean,
+                category = category
+            )
+        )
+    }
+
+    private fun buildRuleKey(text: String, prefix: String = "rule"): String {
+        val stopWords = setOf(
+            "ab", "se", "aaj", "nahi", "mat", "bolo", "bolni", "bolna", "batana", "batao",
+            "sirf", "kewal", "keval", "puri", "poori", "pura", "poora", "karo", "hai", "aur",
+            "only", "just", "the", "and", "not", "never", "always", "hamesha"
+        )
+        val tokens = text.lowercase()
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .split(Regex("\\s+"))
+            .filter { it.length >= 3 && it !in stopWords }
+            .take(2)
+        val slug = if (tokens.isEmpty()) "custom" else tokens.joinToString("_")
+        return "${prefix}_$slug"
     }
 
     private suspend fun buildPrefetchIfNeeded(lower: String): String {
@@ -1284,7 +1420,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             "insta stats", "meta stats", "meta report", "github", "commit", "revert",
             "open ", "kholo", "tap ", "scroll ", "click ", "dnd", "brightness",
             "auto rotate", "alarm ", "torch", "flashlight", "local bhasha", "style reset",
-            "bolne ka style", "allow guest", "guest permission", "guest lock"
+            "bolne ka style", "rule", "niyam", "tareeka", "tarika", "mat bol", "nahi bol",
+            "allow guest", "guest permission", "guest lock"
         ) && FastIntentRouter.parseMusicCommand(text) == null
         if (isRestrictedOwnerAction) {
             val lockedMsg = "माफ़ कीजिए जी, यह personal data और phone control सिर्फ़ Boss के लिए locked है। मैं आपके लिए सामान्य सवाल, मौसम, ख़बरें, समय या music में मदद कर सकता हूँ।"

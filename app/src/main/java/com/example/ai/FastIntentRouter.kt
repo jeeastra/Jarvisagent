@@ -49,6 +49,9 @@ sealed interface FastIntentResult {
         val customRule: String,
         val isReset: Boolean = false
     ) : FastIntentResult
+    data class TeachLearnedRule(val ruleText: String) : FastIntentResult
+    data object ListLearnedRules : FastIntentResult
+    data class ClearLearnedRules(val query: String = "") : FastIntentResult
     data class SetLimitsVoice(
         val dailyLimitMin: Int? = null,
         val instaLimitMin: Int? = null,
@@ -88,8 +91,11 @@ class FastIntentRouter(
             }
         }
 
-        // 2b. Voice Language / Speaking Style control
+        // 2b. Voice Language / Speaking Style presets
         parseSpeakingStyleVoiceCommand(text)?.let { return it }
+
+        // 2b2. General User-Taught Output & Behavior Rules (MUST run before notifications/calendar/todos/phone control!)
+        parseLearnedRuleCommand(text)?.let { return it }
 
         // 2c. Voice Limits & Quiet Hours control
         parseLimitsVoiceCommand(text)?.let { return it }
@@ -628,6 +634,7 @@ class FastIntentRouter(
         private fun String.containsAny(vararg keys: String): Boolean = keys.any { this.contains(it) }
 
         fun isNotificationReadQuery(rawText: String): Boolean {
+            if (parseLearnedRuleCommand(rawText) != null) return false
             val lower = rawText.trim().lowercase()
             if (!lower.contains("notification") && !lower.contains("नोटिफिकेशन")) return false
             // Keep panel/shade opening separate
@@ -939,10 +946,10 @@ class FastIntentRouter(
                 )
             }
 
+            // Explicit dialect/language customization only; general output formatting & behavior rules go to parseLearnedRuleCommand
             val teachTriggers = listOf(
-                "bolne ka tareeka", "bolne ka tarika", "bolne ka style", "local bhasha",
-                "meri bhasha", "aise bola karo", "is tarah bolo", "ise aise bolo",
-                "language badlo", "bhasha badlo", "language change"
+                "bolne ka style", "local bhasha",
+                "meri bhasha", "language badlo", "bhasha badlo", "language change"
             )
             val hasTeachTrigger = teachTriggers.any { lower.contains(it) }
             if (presetMatch == null && !hasTeachTrigger) return null
@@ -958,6 +965,100 @@ class FastIntentRouter(
                 customRule = custom,
                 isReset = false
             )
+        }
+
+        fun parseLearnedRuleCommand(rawText: String): FastIntentResult? {
+            val text = rawText.trim()
+            val lower = text.lowercase()
+            if (lower.length < 6) return null
+
+            if (lower.containsAny(
+                    "mere rules batao", "learned rules", "maine kya sikhaya", "kya seekha hai",
+                    "sikhaye hue rules", "saare rules batao", "apne rules batao", "rules dikhao",
+                    "मेरे रूल्स बताओ", "मैंने क्या सिखाया", "नियम बताओ", "क्या सीखा"
+                )
+            ) {
+                return FastIntentResult.ListLearnedRules
+            }
+
+            if (lower.containsAny(
+                    "saare rules hatao", "sab rules hatao", "rules reset",
+                    "clear learned rules", "sab niyam hatao", "सारे नियम हटाओ", "सारे रूल्स हटाओ"
+                )
+            ) {
+                return FastIntentResult.ClearLearnedRules("")
+            }
+
+            val forgetRuleMatch = Regex("(?i)^(?:ye\\s+|wo\\s+)?(?:rule|niyam|नियम)\\s+(?:hatao|hata do|delete karo|remove karo|bhool jao)\\s*(.*)$").find(text)
+            if (forgetRuleMatch != null) {
+                return FastIntentResult.ClearLearnedRules(forgetRuleMatch.groupValues[1].trim())
+            }
+
+            // Structural linguistic cues for teaching/correcting SAIM's output or standing behavior (zero domain hardcoding)
+            val hasOutputProhibition = lower.containsAny(
+                "nahi bolni", "nahi bolna", "nahi padhni", "nahi padhna", "nahi sunana",
+                "mat bolo", "mat bolna", "mat bola karo", "mat padho", "mat padhna", "mat padha karo",
+                "mat sunao", "mat sunana", "mat batana", "mat batao", "batana band", "bolna band",
+                "puri nahi", "poori nahi", "pura mat", "poora mat", "puri mat", "poori mat",
+                "pura nahi", "poora nahi", "detail mat", "lamba mat", "jyada mat bol", "zyada mat bol",
+                "don't say", "do not say", "don't read", "do not read", "never say", "stop saying",
+                "नहीं बोलनी", "नहीं बोलना", "नहीं पढ़ना", "मत बोलो", "मत बोलना", "मत बोला करो",
+                "मत पढ़ो", "मत पढ़ना", "मत सुनाओ", "मत बताओ", "पूरी नहीं", "पूरा मत"
+            )
+
+            val hasRestrictiveOutput = Regex(
+                "(?i)(?:sirf|kewal|keval|only|just|सिर्फ|केवल)\\s+.+?\\b(?:batana|batao|bolna|bolo|padhna|padho|rakhna|rakho|chahiye|dena|do|sunana|tell|say|read|give|reply|respond|बताना|बताओ|बोलना|बोलो|पढ़ना|चाहिए|रखो)\\b"
+            ).containsMatchIn(text) && !lower.containsAny("minute", "min ", "second", "sec ", "timer", "alarm", "song", "gaana", "gana")
+
+            val hasStandingHabit = lower.containsAny(
+                "ab se", "aaj se", "hamesha", "har baar", "jab bhi", "agli baar", "aage se",
+                "from now on", "always ", "whenever ", "next time",
+                "अब से", "आज से", "हमेशा", "हर बार", "जब भी", "अगली बार"
+            ) && lower.containsAny(
+                "bolo", "bolna", "batana", "batao", "padhna", "padho", "karna", "karo",
+                "pooch", "puch", "rakho", "rakhna", "chahiye", "dena", "say", "tell", "reply",
+                "बोलो", "बोलना", "बताना", "बताओ", "पढ़ना", "करो", "रखना", "चाहिए"
+            )
+
+            val hasHabitualEnding = lower.containsAny(
+                "bola karo", "bataya karo", "diya karo", "padha karo", "rakha karo",
+                "poochha karo", "poocha karo", "pucha karo", "jawab chhota", "jawab short",
+                "short me jawab", "ek line me jawab", "one line reply", "point wise",
+                "बोला करो", "बताया करो", "दिया करो", "पढ़ा करो", "रखा करो"
+            )
+
+            val hasMetaFeedback = lower.containsAny(
+                "output ka tareeka", "output ke tareeke", "output format", "output style",
+                "reply format", "jawab dene ka", "batane ka tareeka", "batane ka tarika",
+                "bolne ka tareeka", "bolne ka tarika", "tareeka badlo", "tarika badlo",
+                "output badlo", "output change", "ise aise bolo", "is tarah bolo",
+                "is tarah batao", "maine bola tha", "maine kaha tha", "tujhe bola tha",
+                "rule banao", "rule add", "rule set", "नियम बनाओ", "तरीका बदलो"
+            )
+
+            val hasRememberInstruction = lower.containsAny(
+                "yaad rakhna", "yaad rakho", "remember that", "note kar lo", "याद रखना"
+            ) && lower.containsAny(
+                "ab se", "hamesha", "batana", "bolna", "padhna", "chahiye", "mat ", "nahi ",
+                "sirf ", "kewal ", "keval ", "जब भी", "हमेशा", "बताना", "बोलना"
+            )
+
+            val isTeachingRule = hasOutputProhibition ||
+                hasRestrictiveOutput ||
+                hasStandingHabit ||
+                hasHabitualEnding ||
+                hasMetaFeedback ||
+                hasRememberInstruction
+
+            if (!isTeachingRule) return null
+
+            val cleanRule = text
+                .replace(Regex("(?i)^(?:saim|sam|jarvis)[,\\s:-]+"), "")
+                .replace(Regex("(?i)^(?:yaad rakhna(?:\\s+ki)?|yaad rakho(?:\\s+ki)?|note kar lo(?:\\s+ki)?|rule\\s*(?:set|add|banao)\\s*[:\\-]?)\\s*"), "")
+                .trim()
+                .ifBlank { text }
+
+            return FastIntentResult.TeachLearnedRule(cleanRule)
         }
 
         fun parseLimitsVoiceCommand(rawText: String): FastIntentResult.SetLimitsVoice? {

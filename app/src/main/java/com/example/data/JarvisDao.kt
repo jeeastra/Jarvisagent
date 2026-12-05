@@ -38,6 +38,9 @@ interface JarvisDao {
     @Query("DELETE FROM memory_facts WHERE LOWER(key) LIKE '%' || LOWER(:query) || '%' OR LOWER(value) LIKE '%' || LOWER(:query) || '%'")
     suspend fun forgetMemoryMatching(query: String): Int
 
+    @Query("DELETE FROM memory_facts WHERE category IN ('output_rule', 'behavior_rule')")
+    suspend fun clearLearnedRules(): Int
+
     // Trained Tasks (Teach-by-Watching)
     @Query("SELECT * FROM trained_tasks ORDER BY runCount DESC, createdAtMs DESC")
     fun observeTrainedTasks(): Flow<List<TrainedTaskEntity>>
