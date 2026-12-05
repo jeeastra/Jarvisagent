@@ -17,8 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PlayCircle
@@ -71,12 +69,9 @@ fun CreatorAndToolsScreen(
     var ytUploadTitle by remember { mutableStateOf("") }
     var ytUploadTags by remember { mutableStateOf("") }
     var ytPublishAt by remember { mutableStateOf("") }
-    var codePrompt by remember { mutableStateOf("") }
     var thumbTitle by remember { mutableStateOf("") }
     var thumbSub by remember { mutableStateOf("") }
     var thumbScale by remember { mutableFloatStateOf(1.0f) }
-    var githubInstr by remember { mutableStateOf("") }
-    var githubFeedback by remember { mutableStateOf("") }
     var fileNameInput by remember { mutableStateOf("") }
     var fileContentInput by remember { mutableStateOf("") }
 

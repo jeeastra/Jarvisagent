@@ -239,4 +239,15 @@ class JarvisCoreUnitTest {
         val snap = ring.snapshotLast(5)
         assertEquals(listOf<Short>(6, 7, 8, 9, 10), snap.toList())
     }
+
+    @Test
+    fun knownAppResolution_mapsEnglishAndDevanagariAppsAccurately() {
+        assertEquals("com.whatsapp", com.example.accessibility.JarvisAccess.resolveKnownPackage("whatsapp"))
+        assertEquals("com.whatsapp.w4b", com.example.accessibility.JarvisAccess.resolveKnownPackage("whatsapp business"))
+        assertEquals("com.whatsapp", com.example.accessibility.JarvisAccess.resolveKnownPackage("व्हाट्सएप"))
+        assertEquals("com.pinterest", com.example.accessibility.JarvisAccess.resolveKnownPackage("pinterest"))
+        assertEquals("com.pinterest", com.example.accessibility.JarvisAccess.resolveKnownPackage("पिनटेरेस्ट"))
+        assertEquals("com.instagram.android", com.example.accessibility.JarvisAccess.resolveKnownPackage("इंस्टाग्राम"))
+        assertEquals("com.google.android.youtube", com.example.accessibility.JarvisAccess.resolveKnownPackage("यूट्यूब"))
+    }
 }

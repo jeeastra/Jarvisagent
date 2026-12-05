@@ -513,7 +513,7 @@ class VoiceInputManager(
                             }
                             partialStabilityJob?.cancel()
                             partialStabilityJob = scope.launch {
-                                delay(750L)
+                                delay(1450L)
                                 if (sessionHandled || !isConversationActive) return@launch
                                 val committed = lastPartialText
                                 if (committed.isNotBlank()) {
@@ -535,8 +535,8 @@ class VoiceInputManager(
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, recognitionLanguage)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, recognitionLanguage)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
                 }
                 recognizer.startListening(intent)
             } catch (e: Exception) {

@@ -12,8 +12,11 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.view.Display
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.automation.RecordedStep
@@ -25,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class ScreenNodeSnapshot(
     val index: Int,
@@ -64,20 +68,26 @@ class JarvisAccess : AccessibilityService() {
 
     private var cachedNodes: List<AccessibilityNodeInfo> = emptyList()
     private val screenshotExecutor = Executors.newSingleThreadExecutor()
+    private val treeRefreshExecutor = Executors.newSingleThreadExecutor()
+    private val treeRefreshPending = AtomicBoolean(false)
+    private val treeLock = Any()
     private val appLabelCache = java.util.concurrent.ConcurrentHashMap<String, String>()
     @Volatile
     private var lastTreeRefreshMs = 0L
+    @Volatile
+    private var lastForegroundPkg = ""
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
-        refreshScreenTree()
+        scheduleBackgroundTreeRefresh("")
     }
 
     override fun onDestroy() {
         super.onDestroy()
         if (instance === this) instance = null
         screenshotExecutor.shutdownNow()
+        treeRefreshExecutor.shutdownNow()
     }
 
     override fun onInterrupt() {}
@@ -94,19 +104,44 @@ class JarvisAccess : AccessibilityService() {
 
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             lastTreeRefreshMs = System.currentTimeMillis()
-            val state = refreshScreenTree(pkgHint = pkg)
-            if (pkg.isNotBlank() && pkg != packageName) {
-                onAppChangedCallback?.invoke(pkg, state.appLabel)
+            if (pkg.isNotBlank() && pkg != packageName && pkg != lastForegroundPkg) {
+                lastForegroundPkg = pkg
+                val cachedLabel = appLabelCache[pkg]
+                if (cachedLabel != null) {
+                    onAppChangedCallback?.invoke(pkg, cachedLabel)
+                } else {
+                    treeRefreshExecutor.execute {
+                        runCatching { onAppChangedCallback?.invoke(pkg, resolveAppLabel(pkg)) }
+                    }
+                }
             }
+            scheduleBackgroundTreeRefresh(pkg)
         } else if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
             type == AccessibilityEvent.TYPE_VIEW_SCROLLED
         ) {
+            if (!isAgentLoopActive && !TaskTrainingManager.isRecording.value) return
             val now = System.currentTimeMillis()
-            val minInterval = if (pkg == packageName) 600L else 350L
+            val minInterval = if (pkg == packageName) 600L else 420L
             if (now - lastTreeRefreshMs >= minInterval) {
                 lastTreeRefreshMs = now
-                refreshScreenTree(pkgHint = pkg)
+                scheduleBackgroundTreeRefresh(pkg)
             }
+        }
+    }
+
+    private fun scheduleBackgroundTreeRefresh(pkgHint: String) {
+        if (!treeRefreshPending.compareAndSet(false, true)) return
+        try {
+            treeRefreshExecutor.execute {
+                try {
+                    refreshScreenTree(pkgHint = pkgHint)
+                } catch (_: Exception) {
+                } finally {
+                    treeRefreshPending.set(false)
+                }
+            }
+        } catch (_: Exception) {
+            treeRefreshPending.set(false)
         }
     }
 
@@ -184,7 +219,7 @@ class JarvisAccess : AccessibilityService() {
         }
     }
 
-    fun refreshScreenTree(pkgHint: String = ""): LiveScreenState {
+    fun refreshScreenTree(pkgHint: String = ""): LiveScreenState = synchronized(treeLock) {
         val root = try { rootInActiveWindow } catch (_: Exception) { null }
         val pkg = root?.packageName?.toString()?.takeIf { it.isNotBlank() } ?: pkgHint
         val isHome = isLauncherPackage(pkg)
@@ -195,18 +230,18 @@ class JarvisAccess : AccessibilityService() {
             else -> "Unknown"
         }
 
-        val dm = resources.displayMetrics
-        val sw = dm.widthPixels.coerceAtLeast(1)
-        val sh = dm.heightPixels.coerceAtLeast(1)
+        val (swRaw, shRaw) = getScreenSizePx()
+        val sw = swRaw.coerceAtLeast(1)
+        val sh = shRaw.coerceAtLeast(1)
         val nodeInfos = mutableListOf<AccessibilityNodeInfo>()
         val snapshots = mutableListOf<ScreenNodeSnapshot>()
 
         if (root != null) {
             val queue = ArrayDeque<AccessibilityNodeInfo>()
             queue.add(root)
-            while (queue.isNotEmpty() && snapshots.size < 120) {
+            while (queue.isNotEmpty() && snapshots.size < 180) {
                 val node = queue.removeFirst()
-                node.refresh()
+                if (!node.refresh()) continue
                 val rect = Rect()
                 node.getBoundsInScreen(rect)
                 val visible = node.isVisibleToUser && !rect.isEmpty &&
@@ -260,7 +295,7 @@ class JarvisAccess : AccessibilityService() {
             updatedAtMs = System.currentTimeMillis()
         )
         _liveState.value = state
-        return state
+        return@synchronized state
     }
 
     suspend fun waitForSettle(maxMs: Long = 1600L): LiveScreenState {
@@ -278,20 +313,76 @@ class JarvisAccess : AccessibilityService() {
         return refreshScreenTree()
     }
 
-    fun tapNode(index: Int): Boolean {
-        val node = cachedNodes.getOrNull(index) ?: return false
-        node.refresh()
-        if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-        var parent = node.parent
-        while (parent != null) {
-            if (parent.isClickable && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-            parent = parent.parent
+    private fun getScreenSizePx(): Pair<Int, Int> {
+        return try {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+            if (wm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bounds = wm.currentWindowMetrics.bounds
+                if (bounds.width() > 0 && bounds.height() > 0) {
+                    return bounds.width() to bounds.height()
+                }
+            }
+            val dm = resources.displayMetrics
+            dm.widthPixels.coerceAtLeast(1) to dm.heightPixels.coerceAtLeast(1)
+        } catch (_: Exception) {
+            val dm = resources.displayMetrics
+            dm.widthPixels.coerceAtLeast(1) to dm.heightPixels.coerceAtLeast(1)
+        }
+    }
+
+    private suspend fun dispatchGestureAwait(
+        gesture: GestureDescription,
+        timeoutMs: Long = 1800L
+    ): Boolean {
+        val deferred = CompletableDeferred<Boolean>()
+        val mainHandler = Handler(Looper.getMainLooper())
+        val dispatched = try {
+            dispatchGesture(
+                gesture,
+                object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        if (!deferred.isCompleted) deferred.complete(true)
+                    }
+
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        if (!deferred.isCompleted) deferred.complete(false)
+                    }
+                },
+                mainHandler
+            )
+        } catch (_: Exception) {
+            false
+        }
+        if (!dispatched) return false
+        return withTimeoutOrNull(timeoutMs) { deferred.await() } ?: false
+    }
+
+    suspend fun tapNode(index: Int): Boolean {
+        val node = cachedNodes.getOrNull(index)
+        if (node != null) {
+            try {
+                if (node.refresh()) {
+                    if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        return true
+                    }
+                    var parent = node.parent
+                    var depth = 0
+                    while (parent != null && depth < 5) {
+                        if (parent.isClickable && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                            return true
+                        }
+                        parent = parent.parent
+                        depth++
+                    }
+                }
+            } catch (_: Exception) {
+            }
         }
         val snap = _liveState.value.nodes.getOrNull(index) ?: return false
         return tapNormalized(snap.normX, snap.normY)
     }
 
-    fun tapByHint(viewId: String, text: String, desc: String, normX: Float, normY: Float): Boolean {
+    suspend fun tapByHint(viewId: String, text: String, desc: String, normX: Float, normY: Float): Boolean {
         val state = refreshScreenTree()
         val match = state.nodes.firstOrNull { n ->
             (text.isNotBlank() && n.label.equals(text, ignoreCase = true)) ||
@@ -308,27 +399,81 @@ class JarvisAccess : AccessibilityService() {
         return tapNormalized(normX, normY)
     }
 
-    fun typeIntoNode(index: Int, value: String): Boolean {
+    suspend fun typeIntoNode(index: Int, value: String, submit: Boolean = false): Boolean {
         val node = cachedNodes.getOrNull(index) ?: return false
-        node.refresh()
-        node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        try {
+            node.refresh()
+            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        } catch (_: Exception) {
+        }
+        // After click/focus, some search bars replace the tapped view with the actual focused EditText
+        var targetNode = node
+        val maxFocusTries = if (runCatching { node.refresh(); node.isEditable }.getOrDefault(false)) 1 else 4
+        for (attempt in 1..maxFocusTries) {
+            delay(if (attempt == 1) 150L else 120L)
+            val resolved = try {
+                val refreshed = refreshScreenTree()
+                val focused = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                when {
+                    focused != null && focused.isEditable -> focused
+                    else -> {
+                        node.refresh()
+                        if (node.isEditable) {
+                            node
+                        } else {
+                            refreshed.nodes.indexOfFirst { it.editable }
+                                .takeIf { it >= 0 }
+                                ?.let { cachedNodes.getOrNull(it) }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                null
+            }
+            if (resolved != null) {
+                targetNode = resolved
+                break
+            }
+        }
+
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
         }
-        if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true
-
-        // Clipboard paste fallback
-        return try {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("jarvis_input", value))
-            node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        var typedOk = try {
+            targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         } catch (_: Exception) {
             false
         }
+
+        if (!typedOk) {
+            typedOk = try {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("jarvis_input", value))
+                targetNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        if (typedOk && submit && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            delay(120L)
+            try {
+                targetNode.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            } catch (_: Exception) {
+            }
+        }
+        return typedOk
     }
 
-    fun typeByHint(viewId: String, hintText: String, value: String, normX: Float, normY: Float): Boolean {
+    suspend fun typeByHint(
+        viewId: String,
+        hintText: String,
+        value: String,
+        normX: Float,
+        normY: Float,
+        submit: Boolean = false
+    ): Boolean {
         val state = refreshScreenTree()
         val match = state.nodes.firstOrNull { n ->
             n.editable && (
@@ -337,49 +482,50 @@ class JarvisAccess : AccessibilityService() {
                 )
         } ?: state.nodes.firstOrNull { it.editable }
         if (match != null) {
-            return typeIntoNode(match.index, value)
+            if (typeIntoNode(match.index, value, submit = submit)) return true
         }
-        tapNormalized(normX, normY)
+        if (!tapNormalized(normX, normY)) return false
+        delay(320L)
         val afterTap = refreshScreenTree()
         val focused = afterTap.nodes.firstOrNull { it.editable } ?: return false
-        return typeIntoNode(focused.index, value)
+        return typeIntoNode(focused.index, value, submit = submit)
     }
 
-    fun tapNormalized(nx: Float, ny: Float): Boolean {
-        val dm = resources.displayMetrics
-        val x = (nx.coerceIn(0.02f, 0.98f) * dm.widthPixels)
-        val y = (ny.coerceIn(0.02f, 0.98f) * dm.heightPixels)
+    suspend fun tapNormalized(nx: Float, ny: Float): Boolean {
+        val (sw, sh) = getScreenSizePx()
+        val x = (nx.coerceIn(0.02f, 0.98f) * sw)
+        val y = (ny.coerceIn(0.02f, 0.98f) * sh)
         val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 45L)
-        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
+        return dispatchGestureAwait(GestureDescription.Builder().addStroke(stroke).build(), 1400L)
     }
 
-    fun longPressNormalized(nx: Float, ny: Float): Boolean {
-        val dm = resources.displayMetrics
-        val x = (nx.coerceIn(0.02f, 0.98f) * dm.widthPixels)
-        val y = (ny.coerceIn(0.02f, 0.98f) * dm.heightPixels)
+    suspend fun longPressNormalized(nx: Float, ny: Float): Boolean {
+        val (sw, sh) = getScreenSizePx()
+        val x = (nx.coerceIn(0.02f, 0.98f) * sw)
+        val y = (ny.coerceIn(0.02f, 0.98f) * sh)
         val path = Path().apply { moveTo(x, y) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, 650L)
-        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        return dispatchGestureAwait(GestureDescription.Builder().addStroke(stroke).build(), 2000L)
     }
 
-    fun dragNormalized(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 280L): Boolean {
-        val dm = resources.displayMetrics
+    suspend fun dragNormalized(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 280L): Boolean {
+        val (sw, sh) = getScreenSizePx()
         val path = Path().apply {
-            moveTo(x1.coerceIn(0.05f, 0.95f) * dm.widthPixels, y1.coerceIn(0.05f, 0.95f) * dm.heightPixels)
-            lineTo(x2.coerceIn(0.05f, 0.95f) * dm.widthPixels, y2.coerceIn(0.05f, 0.95f) * dm.heightPixels)
+            moveTo(x1.coerceIn(0.05f, 0.95f) * sw, y1.coerceIn(0.05f, 0.95f) * sh)
+            lineTo(x2.coerceIn(0.05f, 0.95f) * sw, y2.coerceIn(0.05f, 0.95f) * sh)
         }
         val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
-        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        return dispatchGestureAwait(GestureDescription.Builder().addStroke(stroke).build(), durationMs + 1400L)
     }
 
-    fun scrollDirection(direction: String): Boolean {
+    suspend fun scrollDirection(direction: String): Boolean {
         return when (direction.uppercase()) {
-            "DOWN", "NEXT" -> dragNormalized(0.5f, 0.76f, 0.5f, 0.25f, 240L)
-            "UP", "PREV" -> dragNormalized(0.5f, 0.25f, 0.5f, 0.76f, 240L)
-            "LEFT" -> dragNormalized(0.82f, 0.5f, 0.18f, 0.5f, 220L)
-            "RIGHT" -> dragNormalized(0.18f, 0.5f, 0.82f, 0.5f, 220L)
-            else -> dragNormalized(0.5f, 0.75f, 0.5f, 0.25f, 240L)
+            "DOWN", "NEXT" -> dragNormalized(0.5f, 0.76f, 0.5f, 0.25f, 260L)
+            "UP", "PREV" -> dragNormalized(0.5f, 0.25f, 0.5f, 0.76f, 260L)
+            "LEFT" -> dragNormalized(0.82f, 0.5f, 0.18f, 0.5f, 230L)
+            "RIGHT" -> dragNormalized(0.18f, 0.5f, 0.82f, 0.5f, 230L)
+            else -> dragNormalized(0.5f, 0.75f, 0.5f, 0.25f, 260L)
         }
     }
 
@@ -400,52 +546,52 @@ class JarvisAccess : AccessibilityService() {
         }
     }
 
+    private suspend fun tryLaunchAndWaitForForeground(targetPkg: String): Boolean {
+        val pm = packageManager
+        val launchIntent = pm.getLaunchIntentForPackage(targetPkg)?.apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+            )
+        } ?: return false
+        return try {
+            startActivity(launchIntent)
+            // Poll up to ~2000ms so slow cold starts don't mistakenly trigger HOME fallback
+            repeat(16) {
+                delay(125L)
+                val current = refreshScreenTree()
+                val curPkg = current.packageName
+                if (curPkg == targetPkg) return true
+                if (curPkg.isNotBlank() && curPkg != packageName && !current.isHomeScreen && it >= 4) {
+                    // Some apps trampoline to a related package/splash screen
+                    return true
+                }
+            }
+            val finalPkg = refreshScreenTree().packageName
+            // If startActivity succeeded and we are not still stuck on SAIM or blank launcher, treat transition as active
+            finalPkg != packageName && !isLauncherPackage(finalPkg)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     suspend fun launchAppWithFallback(appQuery: String): Boolean {
         wakeScreenIfNeeded()
         val queryLower = appQuery.lowercase().trim()
         val cleanQuery = queryLower
-            .replace(Regex("(?i)\\b(kholo|open|chalao|app|please)\\b"), "")
+            .replace(Regex("(?i)\\b(kholo|khol|open|chalao|karo|kar|app|please|do)\\b"), " ")
+            .replace(Regex("(खोलो|खोल|चलाओ|ओपन|करो|कर दो|ऐप)"), " ")
+            .replace(Regex("\\s+"), " ")
             .trim()
+            .ifBlank { queryLower }
 
-        val knownPackages = mapOf(
-            "whatsapp" to "com.whatsapp",
-            "pinterest" to "com.pinterest",
-            "instagram" to "com.instagram.android",
-            "youtube" to "com.google.android.youtube",
-            "telegram" to "org.telegram.messenger",
-            "spotify" to "com.spotify.music",
-            "chrome" to "com.android.chrome",
-            "gmail" to "com.google.android.gm",
-            "maps" to "com.google.android.apps.maps",
-            "camera" to "com.android.camera",
-            "settings" to "com.android.settings",
-            "phone" to "com.google.android.dialer",
-            "messages" to "com.google.android.apps.messaging",
-            "facebook" to "com.facebook.katana",
-            "twitter" to "com.twitter.android",
-            "X" to "com.twitter.android",
-            "snapchat" to "com.snapchat.android"
-        )
-
-        val directPkg = knownPackages.entries.firstOrNull { (k, _) ->
-            cleanQuery.contains(k) || k.contains(cleanQuery)
-        }?.value
-
-        val pm = packageManager
-        if (directPkg != null) {
-            val intent = pm.getLaunchIntentForPackage(directPkg)?.apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-            }
-            if (intent != null) {
-                try {
-                    startActivity(intent)
-                    delay(550L)
-                    if (refreshScreenTree().packageName == directPkg) return true
-                } catch (_: Exception) {
-                }
-            }
+        val directPkg = resolveKnownPackage(cleanQuery) ?: resolveKnownPackage(queryLower)
+        if (directPkg != null && tryLaunchAndWaitForForeground(directPkg)) {
+            return true
         }
 
+        val pm = packageManager
         val intent = Intent(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LAUNCHER) }
         val apps = pm.queryIntentActivities(intent, PackageManager.MATCH_ALL)
         val match = apps.firstOrNull {
@@ -454,40 +600,34 @@ class JarvisAccess : AccessibilityService() {
                 it.activityInfo.packageName.lowercase().contains(cleanQuery)
         } ?: apps.firstOrNull {
             val label = it.loadLabel(pm).toString().lowercase()
-            label.contains(cleanQuery) || cleanQuery.contains(label)
-        } ?: return false
-
-        val targetPkg = match.activityInfo.packageName
-        val targetLabel = match.loadLabel(pm).toString()
-        val launchIntent = pm.getLaunchIntentForPackage(targetPkg)?.apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-        }
-        if (launchIntent != null) {
-            try {
-                startActivity(launchIntent)
-                delay(550L)
-                if (refreshScreenTree().packageName == targetPkg) return true
-            } catch (_: Exception) {
-            }
+            label.contains(cleanQuery) || (label.length >= 3 && cleanQuery.contains(label))
         }
 
-        // Android 15 background-launch fallback via HOME UI click
+        val targetPkg = match?.activityInfo?.packageName
+        val targetLabel = match?.loadLabel(pm)?.toString().orEmpty()
+        if (targetPkg != null && tryLaunchAndWaitForForeground(targetPkg)) {
+            return true
+        }
+
+        // Last-resort launcher UI fallback
+        if (cleanQuery.isBlank() && targetLabel.isBlank()) return false
         performGlobalAction(GLOBAL_ACTION_HOME)
         delay(350L)
         val homeState = refreshScreenTree()
         val iconNode = homeState.nodes.firstOrNull {
-            it.label.contains(targetLabel, ignoreCase = true) || it.label.contains(cleanQuery, ignoreCase = true)
+            (targetLabel.isNotBlank() && it.label.contains(targetLabel, ignoreCase = true)) ||
+                it.label.contains(cleanQuery, ignoreCase = true)
         }
         if (iconNode != null && tapNode(iconNode.index)) {
-            delay(450L)
+            delay(500L)
             return true
         }
-        // Swipe up for app drawer and search
         scrollDirection("DOWN")
-        delay(350L)
+        delay(400L)
         val drawerState = refreshScreenTree()
         val drawerMatch = drawerState.nodes.firstOrNull {
-            it.label.contains(targetLabel, ignoreCase = true) || it.label.contains(cleanQuery, ignoreCase = true)
+            (targetLabel.isNotBlank() && it.label.contains(targetLabel, ignoreCase = true)) ||
+                it.label.contains(cleanQuery, ignoreCase = true)
         }
         return if (drawerMatch != null) tapNode(drawerMatch.index) else false
     }
@@ -566,9 +706,84 @@ class JarvisAccess : AccessibilityService() {
         var instance: JarvisAccess? = null
             private set
 
+        @Volatile
+        var isAgentLoopActive: Boolean = false
+
         var onAppChangedCallback: ((String, String) -> Unit)? = null
 
         private val _liveState = MutableStateFlow(LiveScreenState())
         val liveState: StateFlow<LiveScreenState> = _liveState.asStateFlow()
+
+        private val KNOWN_APP_PACKAGES = listOf(
+            "whatsapp business" to "com.whatsapp.w4b",
+            "whatsapp" to "com.whatsapp",
+            "व्हाट्सएप" to "com.whatsapp",
+            "वाट्सएप" to "com.whatsapp",
+            "what's app" to "com.whatsapp",
+            "pinterest" to "com.pinterest",
+            "पिनटेरेस्ट" to "com.pinterest",
+            "messaging" to "com.google.android.apps.messaging",
+            "instagram" to "com.instagram.android",
+            "इंस्टाग्राम" to "com.instagram.android",
+            "इंस्टा" to "com.instagram.android",
+            "insta" to "com.instagram.android",
+            "youtube" to "com.google.android.youtube",
+            "यूट्यूब" to "com.google.android.youtube",
+            "telegram" to "org.telegram.messenger",
+            "टेलीग्राम" to "org.telegram.messenger",
+            "spotify" to "com.spotify.music",
+            "स्पॉटीफाई" to "com.spotify.music",
+            "chrome" to "com.android.chrome",
+            "क्रोम" to "com.android.chrome",
+            "gmail" to "com.google.android.gm",
+            "जीमेल" to "com.google.android.gm",
+            "maps" to "com.google.android.apps.maps",
+            "मैप्स" to "com.google.android.apps.maps",
+            "camera" to "com.android.camera",
+            "कैमरा" to "com.android.camera",
+            "settings" to "com.android.settings",
+            "सेटिंग्स" to "com.android.settings",
+            "सेटिंग" to "com.android.settings",
+            "dialer" to "com.google.android.dialer",
+            "phone" to "com.google.android.dialer",
+            "फ़ोन" to "com.google.android.dialer",
+            "messages" to "com.google.android.apps.messaging",
+            "मैसेज" to "com.google.android.apps.messaging",
+            "facebook" to "com.facebook.katana",
+            "फेसबुक" to "com.facebook.katana",
+            "twitter" to "com.twitter.android",
+            "snapchat" to "com.snapchat.android",
+            "स्नैपचैट" to "com.snapchat.android",
+            "amazon" to "in.amazon.mShop.android.shopping",
+            "अमेज़न" to "in.amazon.mShop.android.shopping",
+            "flipkart" to "com.flipkart.android",
+            "फ्लिपकार्ट" to "com.flipkart.android",
+            "paytm" to "net.one97.paytm",
+            "पेटीएम" to "net.one97.paytm",
+            "phonepe" to "com.phonepe.app",
+            "फोनपे" to "com.phonepe.app",
+            "gpay" to "com.google.android.apps.nbu.paisa.user",
+            "google pay" to "com.google.android.apps.nbu.paisa.user",
+            "जीपे" to "com.google.android.apps.nbu.paisa.user",
+            "photos" to "com.google.android.apps.photos",
+            "gallery" to "com.google.android.apps.photos",
+            "गैलरी" to "com.google.android.apps.photos",
+            "play store" to "com.android.vending",
+            "प्ले स्टोर" to "com.android.vending",
+            "calculator" to "com.google.android.calculator",
+            "कैलकुलेटर" to "com.google.android.calculator",
+            "clock" to "com.google.android.deskclock",
+            "calendar" to "com.google.android.calendar",
+            "कैलेंडर" to "com.google.android.calendar"
+        )
+
+        fun resolveKnownPackage(rawQuery: String): String? {
+            val q = rawQuery.lowercase().trim()
+            if (q.isBlank()) return null
+            if (q == "x") return "com.twitter.android"
+            return KNOWN_APP_PACKAGES.firstOrNull { (alias, _) -> q == alias }?.second
+                ?: KNOWN_APP_PACKAGES.firstOrNull { (alias, _) -> q.contains(alias) }?.second
+                ?: KNOWN_APP_PACKAGES.firstOrNull { (alias, _) -> q.length >= 4 && alias.contains(q) }?.second
+        }
     }
 }

@@ -47,6 +47,8 @@ class PhoneMonitorManager(
     private var lastMorningBriefDay = -1
     private var freeTimeDay = -1
     private var freeTimeCountToday = 0
+    private var lastAnnouncedBatteryBucket = -1
+    private var lastAnnouncedBatteryPct = -1
 
     fun hasUsageStatsPermission(): Boolean {
         return try {
@@ -92,6 +94,30 @@ class PhoneMonitorManager(
         val cfg = configStore.getConfig()
         val quietNow = isQuietHour(cfg.quietStartHour, cfg.quietEndHour)
         if (quietNow) return
+
+        // Every-10% battery milestone update (with 2% hysteresis so boundary jitter doesn't spam)
+        val batteryBucket = (pct / 10).coerceIn(0, 10)
+        if (lastAnnouncedBatteryBucket == -1) {
+            lastAnnouncedBatteryBucket = batteryBucket
+            lastAnnouncedBatteryPct = pct
+        } else if (batteryBucket != lastAnnouncedBatteryBucket && kotlin.math.abs(pct - lastAnnouncedBatteryPct) >= 2) {
+            lastAnnouncedBatteryBucket = batteryBucket
+            lastAnnouncedBatteryPct = pct
+            val willTriggerCriticalLow = pct <= 15 && !charging
+            if (!willTriggerCriticalLow) {
+                val msg = when {
+                    pct >= 100 && charging -> "Battery 100 percent full charge हो गई है, अब charger निकाल सकते हो।"
+                    charging -> "Battery charge होकर $pct percent पर पहुँच गई है।"
+                    else -> "Battery अब $pct percent बची है।"
+                }
+                logAndAlert(
+                    "BATTERY",
+                    msg,
+                    if (charging) SituationMood.CHARGING else SituationMood.BATTERY,
+                    onAlertSpeak
+                )
+            }
+        }
 
         // Check battery & temperature alerts (throttled to once per 20 min)
         if (pct <= 15 && !charging && canFireAlert("battery_low", 20 * 60_000L)) {

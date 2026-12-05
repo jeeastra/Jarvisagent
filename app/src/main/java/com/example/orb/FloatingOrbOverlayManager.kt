@@ -1,14 +1,20 @@
 package com.example.orb
 
 import android.content.Context
-import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.PorterDuff
+import android.graphics.SurfaceTexture
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
+import android.os.Process
 import android.provider.Settings
+import android.view.Choreographer
 import android.view.Gravity
-import android.view.View
+import android.view.Surface
+import android.view.TextureView
 import android.view.WindowManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,12 +22,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * System-wide untouchable rounded-corner square floating overlay using TYPE_APPLICATION_OVERLAY.
- * Uses FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE so touches pass completely through
- * to any underlying app without obstructing operation.
- * Renders via the exact same SaimEyesRenderer used in the main app Home screen.
+ * Uses a hardware-accelerated TextureView rendered on a dedicated RenderThread + Choreographer
+ * so main-thread spikes (SpeechRecognizer, Accessibility, Compose UI) never stutter or freeze it.
  */
 class FloatingOrbOverlayManager(private val context: Context) {
 
@@ -30,8 +37,13 @@ class FloatingOrbOverlayManager(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var orbView: JarvisFloatingOrbView? = null
-    private var keepAliveView: View? = null
     private var observeJob: Job? = null
+
+    private var lastSizePx = -1
+    private var lastTargetX = Int.MIN_VALUE
+    private var lastTargetY = Int.MIN_VALUE
+    private var lastFlags = 0
+    private var lastOpacity = -1f
 
     fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(context)
 
@@ -48,62 +60,36 @@ class FloatingOrbOverlayManager(private val context: Context) {
                 }
             }
         }
-        ensureKeepAlivePixel()
     }
 
     fun stop() {
         observeJob?.cancel()
         observeJob = null
         removeOrb()
-        removeKeepAlivePixel()
     }
 
-    private fun ensureKeepAlivePixel() {
-        if (!canDrawOverlays() || keepAliveView != null) return
-        try {
-            val view = View(context).apply { alpha = 0.01f }
-            val params = WindowManager.LayoutParams(
-                1,
-                1,
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                else
-                    @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT
-            ).apply {
-                gravity = Gravity.TOP or Gravity.START
-                x = 0
-                y = 0
-            }
-            windowManager.addView(view, params)
-            keepAliveView = view
-        } catch (_: Exception) {
+    private inline fun runOnMain(crossinline block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post { block() }
         }
     }
-
-    private fun removeKeepAlivePixel() {
-        keepAliveView?.let {
-            try {
-                windowManager.removeView(it)
-            } catch (_: Exception) {
-            }
-        }
-        keepAliveView = null
-    }
-
-    private var lastLayoutKey: String? = null
 
     private fun showOrUpdateOrb(settings: OverlaySettings, orb: OrbSnapshot) {
-        mainHandler.post {
+        // Fast path: if view is already attached and state-only update occurred, update lock-free immediately
+        val currentView = orbView
+        if (currentView != null) {
+            currentView.updateState(settings, orb)
+        }
+
+        runOnMain {
             try {
                 val dm = context.resources.displayMetrics
                 val density = dm.density
                 val sizePx = (settings.sizeDp * density).toInt().coerceIn(96, 640)
-                val screenW = dm.widthPixels
-                val screenH = dm.heightPixels
+                val screenW = dm.widthPixels.coerceAtLeast(sizePx)
+                val screenH = dm.heightPixels.coerceAtLeast(sizePx)
 
                 val (fx, fy) = when (settings.positionPreset) {
                     "TOP_LEFT" -> 0.04f to 0.08f
@@ -117,15 +103,14 @@ class FloatingOrbOverlayManager(private val context: Context) {
 
                 val targetX = (fx * (screenW - sizePx)).toInt().coerceIn(0, (screenW - sizePx).coerceAtLeast(0))
                 val targetY = (fy * (screenH - sizePx)).toInt().coerceIn(0, (screenH - sizePx).coerceAtLeast(0))
-                val layoutKey = "$sizePx|$targetX|$targetY|${settings.untouchable}|${settings.opacity}"
+                val flags = (if (settings.untouchable) WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else 0) or
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
 
                 val existing = orbView
                 if (existing == null) {
-                    val flags = (if (settings.untouchable) WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else 0) or
-                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-
                     val params = WindowManager.LayoutParams(
                         sizePx,
                         sizePx,
@@ -146,14 +131,22 @@ class FloatingOrbOverlayManager(private val context: Context) {
                     }
                     windowManager.addView(created, params)
                     orbView = created
-                    lastLayoutKey = layoutKey
+                    lastSizePx = sizePx
+                    lastTargetX = targetX
+                    lastTargetY = targetY
+                    lastFlags = flags
+                    lastOpacity = settings.opacity
                 } else {
                     existing.updateState(settings, orb)
-                    if (lastLayoutKey != layoutKey) {
-                        val flags = (if (settings.untouchable) WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else 0) or
-                            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                    val layoutChanged = lastSizePx != sizePx ||
+                        lastTargetX != targetX ||
+                        lastTargetY != targetY ||
+                        lastFlags != flags
+                    if (lastOpacity != settings.opacity) {
+                        existing.alpha = settings.opacity
+                        lastOpacity = settings.opacity
+                    }
+                    if (layoutChanged) {
                         val params = (existing.layoutParams as? WindowManager.LayoutParams) ?: WindowManager.LayoutParams(
                             sizePx,
                             sizePx,
@@ -170,9 +163,11 @@ class FloatingOrbOverlayManager(private val context: Context) {
                         params.gravity = Gravity.TOP or Gravity.START
                         params.x = targetX
                         params.y = targetY
-                        existing.alpha = settings.opacity
                         windowManager.updateViewLayout(existing, params)
-                        lastLayoutKey = layoutKey
+                        lastSizePx = sizePx
+                        lastTargetX = targetX
+                        lastTargetY = targetY
+                        lastFlags = flags
                     }
                 }
             } catch (_: Exception) {
@@ -181,7 +176,7 @@ class FloatingOrbOverlayManager(private val context: Context) {
     }
 
     private fun removeOrb() {
-        mainHandler.post {
+        runOnMain {
             orbView?.let {
                 try {
                     it.stopAnimation()
@@ -190,17 +185,90 @@ class FloatingOrbOverlayManager(private val context: Context) {
                 }
             }
             orbView = null
-            lastLayoutKey = null
+            lastSizePx = -1
+            lastTargetX = Int.MIN_VALUE
+            lastTargetY = Int.MIN_VALUE
+            lastFlags = 0
+            lastOpacity = -1f
         }
     }
 }
 
-private class JarvisFloatingOrbView(context: Context) : View(context) {
+private class JarvisFloatingOrbView(context: Context) : TextureView(context), TextureView.SurfaceTextureListener {
+
+    @Volatile
     private var settings = OverlaySettings()
+
+    @Volatile
     private var snapshot = OrbSnapshot()
-    private val startNs = System.nanoTime()
-    private var running = true
+
+    @Volatile
+    private var running = false
+
+    @Volatile
+    private var surfaceWidth = 0
+
+    @Volatile
+    private var surfaceHeight = 0
+
+    private var startNs = -1L
     private val renderer = SaimEyesRenderer()
+
+    private var renderThread: HandlerThread? = null
+    private var renderHandler: Handler? = null
+    private var renderSurface: Surface? = null
+    private var choreographer: Choreographer? = null
+
+    private val frameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            val activeSurface = renderSurface
+            if (!running || !isAvailable || activeSurface == null || !activeSurface.isValid) return
+            if (startNs < 0L) startNs = frameTimeNanos
+            val w = surfaceWidth
+            val h = surfaceHeight
+            if (w > 2 && h > 2) {
+                val canvas = try {
+                    activeSurface.lockHardwareCanvas()
+                } catch (_: Throwable) {
+                    try {
+                        activeSurface.lockCanvas(null)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+                if (canvas != null) {
+                    try {
+                        canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+                        val elapsedSec = (frameTimeNanos - startNs).coerceAtLeast(0L) / 1_000_000_000f
+                        renderer.draw(
+                            canvas = canvas,
+                            width = w.toFloat(),
+                            height = h.toFloat(),
+                            timeSec = elapsedSec,
+                            snapshot = snapshot,
+                            audioLevel = OrbStateBus.latestAudioLevel,
+                            pulseSpeed = settings.pulseSpeed,
+                            isOverlay = true
+                        )
+                    } catch (_: Throwable) {
+                    } finally {
+                        try {
+                            activeSurface.unlockCanvasAndPost(canvas)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            }
+            if (running) {
+                choreographer?.postFrameCallback(this)
+            }
+        }
+    }
+
+    init {
+        isOpaque = false
+        surfaceTextureListener = this
+    }
 
     fun updateState(newSettings: OverlaySettings, newSnapshot: OrbSnapshot) {
         settings = newSettings
@@ -208,24 +276,69 @@ private class JarvisFloatingOrbView(context: Context) : View(context) {
     }
 
     fun stopAnimation() {
-        running = false
+        stopRenderThread()
     }
 
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        if (!running) return
+    override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+        surfaceWidth = width
+        surfaceHeight = height
+        startRenderThread(surface)
+    }
 
-        val elapsedSec = (System.nanoTime() - startNs) / 1_000_000_000f
-        renderer.draw(
-            canvas = canvas,
-            width = width.toFloat(),
-            height = height.toFloat(),
-            timeSec = elapsedSec,
-            snapshot = snapshot,
-            audioLevel = OrbStateBus.latestAudioLevel,
-            pulseSpeed = settings.pulseSpeed,
-            isOverlay = true
-        )
-        postInvalidateOnAnimation()
+    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+        surfaceWidth = width
+        surfaceHeight = height
+    }
+
+    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+        stopRenderThread()
+        return true
+    }
+
+    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+
+    private fun startRenderThread(surfaceTexture: SurfaceTexture) {
+        stopRenderThread()
+        running = true
+        val createdSurface = Surface(surfaceTexture)
+        renderSurface = createdSurface
+        val thread = HandlerThread("SaimOverlayRender", Process.THREAD_PRIORITY_DISPLAY).apply { start() }
+        val handler = Handler(thread.looper)
+        renderThread = thread
+        renderHandler = handler
+        handler.post {
+            if (!running) {
+                runCatching { createdSurface.release() }
+                return@post
+            }
+            choreographer = Choreographer.getInstance()
+            choreographer?.postFrameCallback(frameCallback)
+        }
+    }
+
+    private fun stopRenderThread() {
+        running = false
+        val handler = renderHandler
+        val thread = renderThread
+        val surfaceToRelease = renderSurface
+        renderHandler = null
+        renderThread = null
+        renderSurface = null
+        if (handler != null && thread != null && thread.isAlive) {
+            val done = CountDownLatch(1)
+            handler.post {
+                try {
+                    choreographer?.removeFrameCallback(frameCallback)
+                } catch (_: Throwable) {
+                }
+                choreographer = null
+                runCatching { surfaceToRelease?.release() }
+                done.countDown()
+            }
+            runCatching { done.await(120L, TimeUnit.MILLISECONDS) }
+            runCatching { thread.quitSafely() }
+        } else {
+            runCatching { surfaceToRelease?.release() }
+        }
     }
 }

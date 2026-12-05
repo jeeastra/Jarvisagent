@@ -5,7 +5,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
@@ -33,10 +32,8 @@ import com.example.data.TodoEntity
 import com.example.data.TrainedTaskEntity
 import com.example.data.TriggerRuleEntity
 import com.example.data.UiSnapshotEntity
-import com.example.features.CameraActivity
 import com.example.features.DeviceToolsHelper
 import com.example.features.ExternalDataTools
-import com.example.features.GitHubSelfModManager
 import com.example.features.LocationHelper
 import com.example.features.YouTubeAnalyticsReport
 import com.example.features.YouTubeManager
@@ -93,7 +90,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     val monitorManager = PhoneMonitorManager(ctx, configStore, dao)
     val externalTools = ExternalDataTools(ctx)
     val youtubeManager = YouTubeManager(ctx, configStore, aiRouter)
-    val githubManager = GitHubSelfModManager(ctx, configStore, dao, aiRouter)
 
     val voiceOut = VoiceOutputManager(ctx, configStore) { warningMsg ->
         viewModelScope.launch {
@@ -448,8 +444,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             OrbStateBus.setActiveSpeaker(SpeakerIdentity.OWNER, 1f)
             return
         }
-        val res = voicePrintManager.verifyPcm(pcm, vpJson, cfg.ownerVoiceThreshold)
-        OrbStateBus.setActiveSpeaker(res.identity, res.similarity)
+        viewModelScope.launch(Dispatchers.Default) {
+            val res = voicePrintManager.verifyPcm(pcm, vpJson, cfg.ownerVoiceThreshold)
+            OrbStateBus.setActiveSpeaker(res.identity, res.similarity)
+        }
     }
 
     fun handleUserInput(rawText: String) {
@@ -689,27 +687,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     return@launch
                 }
 
-                // GitHub revert last SAIM commit
-                if (lower.contains("pichla badlav wapas") || lower.contains("revert commit")) {
-                    OrbStateBus.setSituation(SituationMood.GITHUB_COMMIT)
-                    val approved = requestConfirmation("Kya main pichhla GitHub commit revert kar du?")
-                    if (!approved) {
-                        dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = "Revert cancel kar diya."))
-                        return@launch
-                    }
-                    val res = githubManager.revertLastJarvisCommit()
-                    val msg = res.getOrElse { "Revert fail: ${it.message}" }
-                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
-                    voiceOut.enqueueSentence(msg)
-                    return@launch
-                }
-
-                // Camera Vision quick voice trigger
-                if (lower.containsAny("camera se dekho", "camera vision", "photo khich ke dekho", "what is this in camera")) {
-                    launchCameraVision("Explain what you see in this photo in crisp Hinglish.")
-                    return@launch
-                }
-
                 // Meta (Instagram / FB) stats
                 if (lower.containsAny("instagram stats", "meta report", "meta stats", "insta followers")) {
                     fetchMetaStats()
@@ -719,32 +696,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 // YouTube Playlists
                 if (lower.contains("youtube") && lower.contains("playlist")) {
                     fetchYouTubePlaylists()
-                    return@launch
-                }
-
-                // GitHub self-mod ("ye feature jodo" / "ye badlav karo")
-                if (lower.contains("ye feature jodo") || lower.contains("ye badlav karo") || lower.contains("github commit")) {
-                    OrbStateBus.setSituation(SituationMood.GITHUB_COMMIT)
-                    val approved = requestConfirmation("GitHub repo may code change commit karu: '$text'?")
-                    if (!approved) {
-                        dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = "Theek hai, GitHub commit cancel kar diya."))
-                        return@launch
-                    }
-                    voiceOut.enqueueSentence("Code badal ke commit kar raha hu.")
-                    val res = githubManager.proposeAndCommit(text)
-                    val msg = res.getOrElse { "GitHub error: ${it.message}" }
-                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
-                    voiceOut.enqueueSentence(msg)
-                    if (res.isSuccess) {
-                        val build = githubManager.pollAndAutoFixBuild(text, maxAttempts = 3) { progress ->
-                            OrbStateBus.setSituation(SituationMood.GITHUB_BUILD, detail = progress)
-                        }
-                        if (build != null) {
-                            val bMsg = if (build.conclusion == "success") "Build ready ho gayi! Creator tab se APK install kar sakte ho." else "Build ${build.conclusion} hui: ${build.htmlUrl}"
-                            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = bMsg))
-                            voiceOut.enqueueSentence(bMsg)
-                        }
-                    }
                     return@launch
                 }
 
@@ -791,19 +742,48 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     return@launch
                 }
 
-                // Phone Agent multi-step task
-                if (lower.containsAny("bhejo", "send ", "order ", "search on ", "play on ", "tap ", "scroll ", "click ", "settings me")) {
+                // Phone Agent multi-step task (English + Hinglish + Hindi Devanagari STT UI control)
+                val looksLikePureQuestion = lower.containsAny(
+                    "kya hai", "kaun hai", "kaise kare", "kaise banaye", "how does", "what is ", "who is ",
+                    "how to ", "tips", "explain", "kyu ", "kyun ", "क्या है", "कैसे करें", "क्यों "
+                ) && !lower.containsAny(
+                    "khol", "open", "tap", "click", "scroll", "swipe", "type", "likh", "bhej", "send",
+                    "dabao", "search", "खोल", "लिख", "भेज", "दबाओ", "स्क्रॉल", "टैप", "क्लिक", "सर्च"
+                )
+                val isPhoneControlGoal = !looksLikePureQuestion && lower.containsAny(
+                    "bhejo", "bhej ", "bhej do", "send ", "message ", "msg ", "massage ", "reply ",
+                    "व्हाट्सएप", "whatsapp", "मेसेज", "मैसेज", "भेजो", "भेज दो", "रिप्लाई",
+                    "order ", "search", "सर्च", "khojo", "dhundo", "play on ", "चलाओ",
+                    "tap ", "tap kar", "टैप", "click ", "क्लिक", "dabao", "दबाओ", "press ", "select ", "चुनो",
+                    "scroll", "स्क्रॉल", "swipe", "स्वाइप", "niche ja", "upar ja", "नीचे जा", "ऊपर जा",
+                    "type ", "टाइप", "likho", "लिखो", "likh ", "लिख ",
+                    "open ", "kholo", "khol ke", "खोलो", "खोल के", "chalao", "settings me", "सेटिंग",
+                    "on karo", "off karo", "enable ", "disable ", "band kar", "बंद कर",
+                    "pinterest", "पिनटेरेस्ट", "instagram", "इंस्टाग्राम", "youtube pe", "youtube par", "यूट्यूब पर", "यूट्यूब पे",
+                    "telegram", "टेलीग्राम", "chrome", "क्रोम", "facebook", "फेसबुक", "amazon", "flipkart"
+                )
+                if (isPhoneControlGoal) {
                     OrbStateBus.setRunState(JarvisRunState.THINKING, "Planning phone control...")
-                    val result = AiRouter.cleanAiReplyText(
-                        phoneAgent.runGoal(
-                            goal = text,
-                            maxSteps = config.value.agentMaxSteps,
-                            onStepNote = { note -> OrbStateBus.setSituation(SituationMood.PHONE_AGENT, detail = note) },
-                            onNeedsRiskConfirmation = { msg -> requestConfirmation(msg) }
-                        )
-                    )
-                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = result))
-                    voiceOut.enqueueSentence(result)
+                    try {
+                        val result = AiRouter.cleanAiReplyText(
+                            phoneAgent.runGoal(
+                                goal = text,
+                                maxSteps = config.value.agentMaxSteps,
+                                onStepNote = { note -> OrbStateBus.setSituation(SituationMood.PHONE_AGENT, detail = note) },
+                                onNeedsRiskConfirmation = { msg -> requestConfirmation(msg) }
+                            )
+                        ).ifBlank { "Phone control action complete नहीं हो पाया।" }
+                        dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = result))
+                        voiceOut.enqueueSentence(result)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        OrbStateBus.setSituation(SituationMood.CAUTION, detail = "Control error")
+                        val errMsg = "Phone control me samasya aayi: ${e.localizedMessage ?: "AI provider ya Accessibility check karo."}"
+                        configStore.updateConfig { it.copy(lastError = errMsg) }
+                        dao.insertChatMessage(ChatMessageEntity(role = "warning", text = errMsg))
+                        voiceOut.enqueueSentence(errMsg)
+                    }
                     return@launch
                 }
 
@@ -918,16 +898,22 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun saveSecrets(updated: JarvisSecrets) {
+        val prevKey = configStore.getSecrets().elevenLabsApiKey.trim()
         configStore.saveSecrets(updated)
         _secrets.value = updated
-        voiceOut.resetWarningState()
+        if (updated.elevenLabsApiKey.trim() != prevKey) {
+            voiceOut.resetWarningState()
+        }
     }
 
     fun updateSecrets(transform: (JarvisSecrets) -> JarvisSecrets) {
-        val next = transform(configStore.getSecrets())
+        val prev = configStore.getSecrets()
+        val next = transform(prev)
         configStore.saveSecrets(next)
         _secrets.value = next
-        voiceOut.resetWarningState()
+        if (next.elevenLabsApiKey.trim() != prev.elevenLabsApiKey.trim()) {
+            voiceOut.resetWarningState()
+        }
     }
 
     private fun applyVoiceLimits(cmd: FastIntentResult.SetLimitsVoice) {
@@ -1104,31 +1090,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { dao.setTriggerEnabled(id, enabled) }
     }
 
-    fun analyzeVideoOrImageWithVision(prompt: String, bitmap: Bitmap) {
-        viewModelScope.launch {
-            OrbStateBus.setSituation(SituationMood.VISION, detail = "Analyzing visual...")
-            try {
-                val res = aiRouter.generateVisionAnalysis(prompt, bitmap)
-                _creatorOutput.value = res
-                dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = res))
-            } catch (e: Exception) {
-                _creatorOutput.value = "Vision error: ${e.message}"
-            }
-        }
-    }
-
     fun generateThumbnail(title: String, subtitle: String, scale: Float) {
         viewModelScope.launch {
             OrbStateBus.setSituation(SituationMood.DESIGN, detail = "Rendering PNG...")
             val res = externalTools.generateThumbnailPng(title, subtitle, titleScale = scale)
             _creatorOutput.value = res.getOrElse { "Thumbnail error: ${it.message}" }
-        }
-    }
-
-    fun launchCameraVision(prompt: String = "Analyze what is visible in this camera photo in natural Hinglish.") {
-        OrbStateBus.setSituation(SituationMood.CAMERA, detail = "Opening camera...")
-        CameraActivity.launch(ctx) { bmp ->
-            analyzeVideoOrImageWithVision(prompt, bmp)
         }
     }
 
@@ -1470,7 +1436,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                     OrbStateBus.setActiveSpeaker(SpeakerIdentity.OWNER, 1f)
-                    _voiceEnrollStatus.value = "Boss voiceprint saved (${embeddings.size}/3 samples)! Guard ON."
+                    _voiceEnrollStatus.value = "Boss voiceprint saved (${embeddings.size}/3 samples)! Voice Lock toggle se ON kar sakte ho."
                 } else {
                     _voiceEnrollStatus.value = "Voice clara nahi mili — shant jagah par paas se dubara try karo."
                 }

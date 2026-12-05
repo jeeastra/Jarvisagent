@@ -42,6 +42,9 @@ class JarvisService : Service() {
     private lateinit var monitorManager: PhoneMonitorManager
     private var tickJob: Job? = null
     private var systemEventReceiver: BroadcastReceiver? = null
+    private val recentNotifSpoken = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    @Volatile
+    private var lastNotifSpokenAtMs = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -59,6 +62,47 @@ class JarvisService : Service() {
         JarvisNotif.onNewNotificationCallback = { tracked ->
             if (tracked.priority == "HIGH") {
                 OrbStateBus.setSituation(SituationMood.NOTIFICATION, detail = "${tracked.appName}: ${tracked.title}")
+            }
+            if (tracked.priority != "NOISE" && (tracked.title.isNotBlank() || tracked.text.isNotBlank())) {
+                val shouldSpeakType = tracked.priority == "HIGH" || tracked.hasReplyAction
+                if (shouldSpeakType) {
+                    serviceScope.launch(Dispatchers.IO) {
+                        val cfg = runCatching { configStore.getConfig() }.getOrNull()
+                        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+                        val quietNow = cfg != null && if (cfg.quietStartHour <= cfg.quietEndHour) {
+                            hour in cfg.quietStartHour until cfg.quietEndHour
+                        } else {
+                            hour >= cfg.quietStartHour || hour < cfg.quietEndHour
+                        }
+                        if (quietNow) return@launch
+
+                        val now = System.currentTimeMillis()
+                        val dedupKey = "${tracked.key}|${tracked.title}|${tracked.text.take(40)}"
+                        val isDuplicate = (recentNotifSpoken[dedupKey] ?: 0L).let { now - it < 120_000L }
+                        val inCooldown = now - lastNotifSpokenAtMs < 8_000L
+                        val isIdle = OrbStateBus.state.value.runState == JarvisRunState.IDLE
+
+                        if (isIdle && !isDuplicate && !inCooldown) {
+                            lastNotifSpokenAtMs = now
+                            if (recentNotifSpoken.size > 30) {
+                                val oldest = recentNotifSpoken.keys.firstOrNull()
+                                if (oldest != null) recentNotifSpoken.remove(oldest)
+                            }
+                            recentNotifSpoken[dedupKey] = now
+                            val summaryTitle = tracked.title.ifBlank { "नया notification" }
+                            val bodyPart = tracked.text.take(90)
+                            val spoken = if (bodyPart.isNotBlank()) {
+                                "${tracked.appName} से $summaryTitle आया है: $bodyPart"
+                            } else {
+                                "${tracked.appName} से $summaryTitle आया है।"
+                            }
+                            serviceScope.launch(Dispatchers.Main.immediate) {
+                                OrbStateBus.setSituation(SituationMood.NOTIFICATION, detail = "${tracked.appName}: $summaryTitle")
+                                alertListener?.invoke(spoken)
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -96,6 +140,7 @@ class JarvisService : Service() {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 val action = intent?.action ?: return
+                val isIdleNow = OrbStateBus.state.value.runState == JarvisRunState.IDLE
                 val (eventType, mood, detail) = when (action) {
                     Intent.ACTION_POWER_CONNECTED -> Triple("power_connected", SituationMood.CHARGING, "Charger connected")
                     Intent.ACTION_POWER_DISCONNECTED -> Triple("power_disconnected", SituationMood.BATTERY, "Charger removed")
@@ -103,13 +148,23 @@ class JarvisService : Service() {
                     Intent.ACTION_HEADSET_PLUG -> {
                         val state = intent.getIntExtra("state", -1)
                         if (state == 1) Triple("headset", SituationMood.MUSIC, "Headset connected")
-                        else Triple("headset", SituationMood.IDLE_DAY, "Headset removed")
+                        else Triple("headset", SituationMood.SLEEPY, "Headset removed")
                     }
-                    Intent.ACTION_SCREEN_ON -> Triple("screen_on", SituationMood.WAKE, "Screen active")
-                    Intent.ACTION_USER_PRESENT -> Triple("unlock", SituationMood.IDLE_DAY, "Phone unlocked")
+                    Intent.ACTION_SCREEN_ON -> Triple("screen_on", if (isIdleNow) SituationMood.SLEEPY else SituationMood.WAKE, "Screen active")
+                    Intent.ACTION_USER_PRESENT -> Triple("unlock", SituationMood.SLEEPY, "Phone unlocked")
                     else -> return
                 }
-                OrbStateBus.setSituation(mood, detail = detail)
+                if (!isIdleNow || mood != SituationMood.SLEEPY) {
+                    OrbStateBus.setSituation(mood, detail = detail)
+                    if (isIdleNow && mood != SituationMood.SLEEPY) {
+                        serviceScope.launch {
+                            delay(3500L)
+                            if (OrbStateBus.state.value.runState == JarvisRunState.IDLE) {
+                                OrbStateBus.setRunState(JarvisRunState.IDLE, "Standby — bolo wake word")
+                            }
+                        }
+                    }
+                }
                 serviceScope.launch(Dispatchers.IO) {
                     runCatching {
                         monitorManager.evaluateEventTrigger(eventType, detail) { alertMsg, alertMood ->

@@ -8,7 +8,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
@@ -116,10 +115,6 @@ fun SettingsScreen(
     var ytApiKey by remember(secrets.youtubeApiKey) { mutableStateOf(secrets.youtubeApiKey) }
     var metaToken by remember(secrets.metaAccessToken) { mutableStateOf(secrets.metaAccessToken) }
     var metaAccountId by remember(secrets.metaAccountId) { mutableStateOf(secrets.metaAccountId) }
-    var ghPat by remember(secrets.githubPat) { mutableStateOf(secrets.githubPat) }
-    var ghRepo by remember(config.githubOwnerRepo) { mutableStateOf(config.githubOwnerRepo) }
-    var ghBranch by remember(config.githubBranch) { mutableStateOf(config.githubBranch) }
-    var ghDirectMain by remember(config.githubDirectToMain) { mutableStateOf(config.githubDirectToMain) }
     var safetyPin by remember(secrets.safetyPin) { mutableStateOf(secrets.safetyPin) }
     var sosContacts by remember(config.sosTrustedContacts) { mutableStateOf(config.sosTrustedContacts) }
     var keepInvalidVoice by remember(config.keepInvalidVoiceId) { mutableStateOf(config.keepInvalidVoiceId) }
@@ -605,12 +600,10 @@ fun SettingsScreen(
                 val hasWriteSettings = Settings.System.canWrite(context)
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                 val hasDnd = nm?.isNotificationPolicyAccessGranted ?: false
-                val hasInstallPkgs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.packageManager.canRequestPackageInstalls()
-                } else true
-                val hasAllFiles = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    Environment.isExternalStorageManager()
-                } else true
+                val hasNotifListener = com.example.notifications.JarvisNotif.instance != null ||
+                    Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
+                        .orEmpty()
+                        .contains(context.packageName, ignoreCase = true)
                 val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
                 val hasBattery = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
 
@@ -692,6 +685,9 @@ fun SettingsScreen(
                     PermissionCheckRow("Accessibility (Screen Watch & Control)", hasAccess) {
                         context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     }
+                    PermissionCheckRow("Notification Listener (Read & Announce Alerts)", hasNotifListener) {
+                        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
                     PermissionCheckRow("Usage Access (Screen Time)", hasUsage) {
                         context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     }
@@ -709,14 +705,6 @@ fun SettingsScreen(
                             Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         )
-                    }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        PermissionCheckRow("All-Files Access (Shared Storage)", hasAllFiles) {
-                            context.startActivity(
-                                Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}"))
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            )
-                        }
                     }
 
                     Text(

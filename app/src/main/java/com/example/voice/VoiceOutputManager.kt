@@ -56,7 +56,10 @@ class VoiceOutputManager(
     private var ttsSupportsHiIn = false
     private var mediaPlayer: MediaPlayer? = null
     private val sentenceQueue = Channel<Job>(Channel.UNLIMITED)
-    private var lastWarningShown = false
+    private val ttsPrefs = context.getSharedPreferences("saim_voice_prefs", Context.MODE_PRIVATE)
+    private val warningEmittedThisSession = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile
+    private var hardFailedCredsSig: String? = null
     @Volatile
     private var latestConfig = JarvisRuntimeConfig()
     @Volatile
@@ -112,13 +115,30 @@ class VoiceOutputManager(
         }
     }
 
+    private fun credsSignature(apiKey: String, voiceId: String): String =
+        if (apiKey.isBlank() || voiceId.isBlank()) "EMPTY" else "${apiKey.hashCode()}|${voiceId.hashCode()}"
+
+    private fun emitWarningOnceForCreds(credsSig: String, message: String) {
+        val alreadyWarnedSig = ttsPrefs.getString("warned_creds_sig", null)
+        if (alreadyWarnedSig == credsSig) return
+        if (warningEmittedThisSession.compareAndSet(false, true)) {
+            ttsPrefs.edit().putString("warned_creds_sig", credsSig).apply()
+            onWarningMessage(message)
+        }
+    }
+
     fun setActiveVoiceIdImmediate(voiceId: String) {
-        activeVoiceIdOverride = cleanVoiceId(voiceId)
-        lastWarningShown = false
+        val next = cleanVoiceId(voiceId)
+        if (next != activeVoiceIdOverride) {
+            activeVoiceIdOverride = next
+            resetWarningState()
+        }
     }
 
     fun resetWarningState() {
-        lastWarningShown = false
+        warningEmittedThisSession.set(false)
+        hardFailedCredsSig = null
+        ttsPrefs.edit().remove("warned_creds_sig").apply()
     }
 
     fun enqueueSentence(text: String) {
@@ -133,33 +153,43 @@ class VoiceOutputManager(
         val secrets = configStore.getSecrets()
         val voiceId = cleanVoiceId(activeVoiceIdOverride?.takeIf { it.isNotBlank() } ?: cfg.elevenLabsVoiceId)
         val apiKey = cleanSecret(secrets.elevenLabsApiKey)
+        val credsSig = credsSignature(apiKey, voiceId)
+        val hasCreds = voiceId.isNotBlank() && apiKey.isNotBlank()
+        val shouldTryElevenLabs = hasCreds && hardFailedCredsSig != credsSig
 
         // Start ElevenLabs fetch IMMEDIATELY in parallel while previous sentence plays
-        val audioFileDeferred = if (voiceId.isNotBlank() && apiKey.isNotBlank()) {
+        val audioFileDeferred = if (shouldTryElevenLabs) {
             scope.async { fetchElevenLabsAudio(clean, voiceId, apiKey, isEnglishOnly) }
         } else null
 
+        val sentenceMood = OrbStateBus.resolveSituationMood(clean, isUser = false)
+
         val playJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             _isSpeaking.value = true
-            OrbStateBus.setRunState(JarvisRunState.SPEAKING, "Speaking...")
+            OrbStateBus.setSpeakingWithMood(sentenceMood, "Speaking...")
             OrbStateBus.setAudioLevel(0.65f)
             try {
                 if (audioFileDeferred != null) {
                     val (file, errMsg) = audioFileDeferred.await()
                     if (file != null) {
-                        lastWarningShown = false
+                        warningEmittedThisSession.set(false)
+                        hardFailedCredsSig = null
+                        ttsPrefs.edit().remove("warned_creds_sig").apply()
                         playMp3File(file)
                         file.delete()
                         return@launch
                     } else {
-                        if (!lastWarningShown) {
-                            lastWarningShown = true
-                            onWarningMessage("ElevenLabs fail ($errMsg) — Android fallback voice use ho rahi hai.")
-                        }
+                        hardFailedCredsSig = credsSig
+                        emitWarningOnceForCreds(
+                            credsSig,
+                            "ElevenLabs fail ($errMsg) — Android fallback voice use ho rahi hai."
+                        )
                     }
-                } else if (!lastWarningShown) {
-                    lastWarningShown = true
-                    onWarningMessage("ElevenLabs Voice ID / Key set nahi hai — Android fallback voice active hai.")
+                } else if (!hasCreds) {
+                    emitWarningOnceForCreds(
+                        credsSig,
+                        "ElevenLabs Voice ID / Key set nahi hai — Android fallback voice active hai."
+                    )
                 }
                 speakAndroidTts(clean, isEnglishOnly)
             } finally {
@@ -190,8 +220,9 @@ class VoiceOutputManager(
             androidTts?.stop()
         } catch (_: Exception) {
         }
-        while (sentenceQueue.tryReceive().isSuccess) {
-            // drain pending sentences
+        while (true) {
+            val drainedJob = sentenceQueue.tryReceive().getOrNull() ?: break
+            drainedJob.cancel()
         }
         activeUtterances.set(0)
         _isSpeaking.value = false
@@ -222,7 +253,7 @@ class VoiceOutputManager(
         if (cleanVoice.isBlank()) {
             return@withContext VoiceTestResult(false, "Voice ID paste karo.")
         }
-        lastWarningShown = false
+        resetWarningState()
         activeVoiceIdOverride = cleanVoice
         voiceSettingsCache.remove(cleanVoice)
         val isEnglishOnly = latestConfig.speakingLanguageStyle == "ENGLISH_NATURAL"
@@ -233,11 +264,15 @@ class VoiceOutputManager(
         }
         val (file, error) = fetchElevenLabsAudio(sample, cleanVoice, cleanKey, isEnglishOnly)
         if (file != null) {
-            lastWarningShown = false
+            resetWarningState()
             playMp3File(file)
             file.delete()
             VoiceTestResult(true, "OK — ye Voice ID aur API Key perfectly kaam kar rahi hai!")
         } else {
+            val sig = credsSignature(cleanKey, cleanVoice)
+            hardFailedCredsSig = sig
+            ttsPrefs.edit().putString("warned_creds_sig", sig).apply()
+            warningEmittedThisSession.set(true)
             VoiceTestResult(false, error ?: "Unknown ElevenLabs error")
         }
     }

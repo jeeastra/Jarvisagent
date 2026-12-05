@@ -130,6 +130,7 @@ Strict Output Rules:
 - For Hindi and Indian regional styles, write Hindi words in natural Devanagari script (e.g. "हाँ जी, सब ready है!", "अभी check करता हूँ") and keep everyday English tech words (phone, battery, screen, settings, YouTube, alarm, camera, timer, update, percent, minute) in normal English letters. Do NOT write Hindi words in Roman/English letters like "haan", "kaise ho", "kya", "baje", "raha", "karo" unless the active language is English.
 - Always write clear full words for natural voice pronunciation: write "सैम" (or "Sam" in English mode), never all-caps SAIM; write "percent", "degree", "minute", "second"; never use abbreviations or SMS shorthand.
 - FORBIDDEN robotic phrases: "As an AI", "How can I assist you", "कृपया", "आपका स्वागत है", "अधिसूचना".
+- HONESTY RULE FOR PHONE ACTIONS: In plain text chat you do NOT touch UI buttons yourself. NEVER fabricate completed phone actions (like "मैंने कर दिया", "खोल दिया", "मैसेज भेज दिया") and NEVER say "अपनी screen refresh करो" / "refresh screen" / "screen refresh कर लें". If asked to control the phone here, honestly explain whether Accessibility needs enabling or ask the user to give the specific command.
 - Reply in 2 to 3 complete, rich sentences so explanations are fully fleshed out and never cut short.
 - Never repeat prompt headers or end a normal reply with an unnecessary question.
 """
@@ -493,11 +494,12 @@ Strict Output Rules:
 
     suspend fun generateAgentStep(prompt: String): String {
         val secrets = configStore.getSecrets()
-        if (firebasePermanentError == null) {
+        if (firebasePermanentError == null && !isCircuitOpen("firebase")) {
             try {
-                return runWithFallback(agentPrimary, agentFallback) { model ->
+                val res = runWithFallback(agentPrimary, agentFallback) { model ->
                     model.generateContent(prompt).text.orEmpty()
                 }
+                if (res.isNotBlank()) return res
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -505,15 +507,44 @@ Strict Output Rules:
                 if ("not initialized" in low || "app check" in low || "403" in low) {
                     firebasePermanentError = e.localizedMessage
                 }
-                if (secrets.geminiApiKey.isBlank()) throw e
+                tripCircuit("firebase")
+                if (secrets.geminiApiKey.isBlank() && secrets.groqApiKey.isBlank() && secrets.openRouterApiKey.isBlank()) {
+                    throw e
+                }
             }
         }
         if (secrets.geminiApiKey.isNotBlank()) {
             val (res, err) = callGeminiDirectApi(secrets.geminiApiKey, null, prompt, temperature = 0.2)
             if (!res.isNullOrBlank()) return res
-            throw IllegalStateException(err ?: "Gemini Key agent failed")
+            if (secrets.groqApiKey.isBlank() && secrets.openRouterApiKey.isBlank()) {
+                throw IllegalStateException(err ?: "Gemini Key agent failed")
+            }
         }
-        throw IllegalStateException("Agent model failed.")
+        if (secrets.groqApiKey.isNotBlank() && !isCircuitOpen("groq")) {
+            val res = callOpenAiCompatible(
+                url = "https://api.groq.com/openai/v1/chat/completions",
+                apiKey = secrets.groqApiKey,
+                model = "llama-3.3-70b-versatile",
+                systemPrompt = "You are a UI control agent. Output ONE valid JSON object only, no markdown.",
+                userPrompt = prompt,
+                temperature = 0.2
+            )
+            if (!res.isNullOrBlank()) return res
+            tripCircuit("groq")
+        }
+        if (secrets.openRouterApiKey.isNotBlank() && !isCircuitOpen("openrouter")) {
+            val res = callOpenAiCompatible(
+                url = "https://openrouter.ai/api/v1/chat/completions",
+                apiKey = secrets.openRouterApiKey,
+                model = "meta-llama/llama-3.3-70b-instruct:free",
+                systemPrompt = "You are a UI control agent. Output ONE valid JSON object only, no markdown.",
+                userPrompt = prompt,
+                temperature = 0.2
+            )
+            if (!res.isNullOrBlank()) return res
+            tripCircuit("openrouter")
+        }
+        throw IllegalStateException("Agent model failed — Settings me AI Provider key check karo.")
     }
 
     suspend fun discoverAndHealthCheckModels(): ModelDiscoveryReport = withContext(Dispatchers.IO) {
@@ -872,14 +903,36 @@ Strict Output Rules:
     }
 
     fun extractFirstJson(raw: String): JSONObject? {
-        val start = raw.indexOf('{')
-        val end = raw.lastIndexOf('}')
-        if (start < 0 || end <= start) return null
-        return try {
-            JSONObject(raw.substring(start, end + 1))
-        } catch (_: Exception) {
-            null
+        var i = 0
+        while (i < raw.length) {
+            if (raw[i] == '{') {
+                var depth = 0
+                var inString = false
+                var escapeNext = false
+                for (j in i until raw.length) {
+                    val c = raw[j]
+                    if (escapeNext) {
+                        escapeNext = false
+                    } else if (c == '\\' && inString) {
+                        escapeNext = true
+                    } else if (c == '"') {
+                        inString = !inString
+                    } else if (!inString) {
+                        if (c == '{') depth++
+                        else if (c == '}') {
+                            depth--
+                            if (depth == 0) {
+                                val parsed = runCatching { JSONObject(raw.substring(i, j + 1)) }.getOrNull()
+                                if (parsed != null) return parsed
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+            i++
         }
+        return null
     }
 
     private suspend fun drainCompleteSentences(

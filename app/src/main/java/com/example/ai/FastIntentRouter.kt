@@ -2,6 +2,7 @@ package com.example.ai
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.os.BatteryManager
@@ -96,6 +97,25 @@ class FastIntentRouter(
                 else -> "Screen का पता नहीं चल पा रहा, एक बार Accessibility check कर लो।"
             }
             return FastIntentResult.Handled(reply, SituationMood.FOCUSED)
+        }
+
+        // 4a. Read Notifications cleanly with explicit Notification Listener permission check
+        if (lower.containsAny(
+                "notification batao", "notifications batao", "notification padho", "notifications padho",
+                "kya notification", "koi notification", "read notification", "check notification",
+                "नोटिफिकेशन बताओ", "नोटिफिकेशन पढ़ो", "कोई नोटिफिकेशन", "क्या नोटिफिकेशन"
+            )
+        ) {
+            val enabledListeners = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners").orEmpty()
+            val hasNotifAccess = JarvisNotif.instance != null || enabledListeners.contains(context.packageName, ignoreCase = true)
+            if (!hasNotifAccess) {
+                return FastIntentResult.Handled(
+                    "जी, Notification Access permission अभी चालू नहीं है। पहले Settings में जाकर SAIM को Notification Access दें, तभी मैं notifications पढ़ पाऊँगा।",
+                    SituationMood.CAUTION
+                )
+            }
+            JarvisNotif.instance?.refreshActive()
+            return FastIntentResult.Handled(JarvisNotif.buildReadableSummary(), SituationMood.NOTIFICATION)
         }
 
         // 4b. Alarm, Timer, Calendar, Phone Call, Pin Shortcut, Wallpaper
@@ -291,26 +311,111 @@ class FastIntentRouter(
             return FastIntentResult.Handled("Floating orb को हल्का transparent कर दिया।", SituationMood.DESIGN)
         }
 
-        // 10. Global navigation
-        if (lower == "back" || lower == "back jao" || lower == "peeche jao") {
-            JarvisAccess.instance?.globalActionByName("BACK")
-            return FastIntentResult.Handled("पीछे आ गये।", SituationMood.PHONE_AGENT)
+        // 10. Global navigation & fast UI gestures (verified against JarvisAccess — NEVER fake success)
+        if (lower.containsAny("accessibility settings", "accessibility kholo", "accessibility on karo", "एक्सेसिबिलिटी")) {
+            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { context.startActivity(intent) }
+            return FastIntentResult.Handled("Accessibility settings खोल दी हैं, वहाँ से SAIM को ऑन कर दीजिए।", SituationMood.SETTINGS_GEAR)
         }
-        if (lower == "home" || lower == "home screen" || lower == "home jao") {
-            JarvisAccess.instance?.globalActionByName("HOME")
-            return FastIntentResult.Handled("Home screen पर आ गये।", SituationMood.PHONE_AGENT)
+        if (lower in setOf("back", "back jao", "peeche jao", "पीछे जाओ", "बैक", "बैक जाओ")) {
+            val access = JarvisAccess.instance
+                ?: return FastIntentResult.Handled("जी, बैक जाने के लिए पहले Settings में SAIM Accessibility ऑन करें।", SituationMood.CAUTION)
+            val ok = access.globalActionByName("BACK")
+            return FastIntentResult.Handled(
+                if (ok) "पीछे आ गए।" else "बैक action अभी screen पर काम नहीं किया।",
+                if (ok) SituationMood.PHONE_AGENT else SituationMood.CAUTION
+            )
+        }
+        if (lower in setOf("home", "home screen", "home jao", "होम जाओ", "होम स्क्रीन")) {
+            val access = JarvisAccess.instance
+                ?: return FastIntentResult.Handled("Home screen पर जाने के लिए पहले SAIM Accessibility ऑन करें।", SituationMood.CAUTION)
+            val ok = access.globalActionByName("HOME")
+            return FastIntentResult.Handled(
+                if (ok) "Home screen पर आ गए।" else "Home पर जाना अभी काम नहीं किया।",
+                if (ok) SituationMood.PHONE_AGENT else SituationMood.CAUTION
+            )
+        }
+        if (lower in setOf("recent apps", "recents", "recent kholo", "रीसेंट ऐप्स")) {
+            val access = JarvisAccess.instance
+                ?: return FastIntentResult.Handled("Recent apps दिखाने के लिए SAIM Accessibility ऑन होना ज़रूरी है।", SituationMood.CAUTION)
+            val ok = access.globalActionByName("RECENTS")
+            return FastIntentResult.Handled(
+                if (ok) "Recent apps खोल दिए।" else "Recent apps नहीं खुल पाए।",
+                if (ok) SituationMood.PHONE_AGENT else SituationMood.CAUTION
+            )
+        }
+        if (lower in setOf("notifications kholo", "notification panel", "notifications dikhao", "नोटिफिकेशन खोलो", "नोटिफिकेशन दिखाओ")) {
+            val access = JarvisAccess.instance
+                ?: return FastIntentResult.Handled("Notification panel खोलने के लिए SAIM Accessibility ऑन करें।", SituationMood.CAUTION)
+            val ok = access.globalActionByName("NOTIFICATIONS")
+            return FastIntentResult.Handled(
+                if (ok) "Notification panel नीचे कर दिया।" else "Notification panel नहीं खुल पाया।",
+                if (ok) SituationMood.NOTIFICATION else SituationMood.CAUTION
+            )
+        }
+        if (lower in setOf("quick settings", "control center", "क्विक सेटिंग्स")) {
+            val access = JarvisAccess.instance
+                ?: return FastIntentResult.Handled("Quick settings खोलने के लिए SAIM Accessibility ऑन करें।", SituationMood.CAUTION)
+            val ok = access.globalActionByName("QUICK_SETTINGS")
+            return FastIntentResult.Handled(
+                if (ok) "Quick settings खोल दी।" else "Quick settings नहीं खुल पाई।",
+                if (ok) SituationMood.SETTINGS_GEAR else SituationMood.CAUTION
+            )
+        }
+        if (lower.containsAny("screenshot lo", "take screenshot", "screen shot lo", "स्क्रीनशॉट लो", "स्क्रीनशॉट ले")) {
+            val access = JarvisAccess.instance
+                ?: return FastIntentResult.Handled("Screenshot लेने के लिए SAIM Accessibility ऑन करें।", SituationMood.CAUTION)
+            val ok = access.globalActionByName("SCREENSHOT")
+            return FastIntentResult.Handled(
+                if (ok) "Screenshot ले लिया।" else "इस device पर Accessibility screenshot काम नहीं किया।",
+                if (ok) SituationMood.SUCCESS else SituationMood.CAUTION
+            )
+        }
+        if (lower in setOf("scroll down", "niche scroll karo", "neeche scroll karo", "niche karo", "नीचे स्क्रॉल करो", "नीचे करो")) {
+            val access = JarvisAccess.instance
+                ?: return FastIntentResult.Handled("Scroll करने के लिए SAIM Accessibility ऑन करें।", SituationMood.CAUTION)
+            val ok = access.scrollDirection("DOWN")
+            return FastIntentResult.Handled(
+                if (ok) "नीचे scroll कर दिया।" else "Screen पर scroll नहीं हो पाया।",
+                if (ok) SituationMood.SCROLL else SituationMood.CAUTION
+            )
+        }
+        if (lower in setOf("scroll up", "upar scroll karo", "oopar scroll karo", "upar karo", "ऊपर स्क्रॉल करो", "ऊपर करो")) {
+            val access = JarvisAccess.instance
+                ?: return FastIntentResult.Handled("Scroll करने के लिए SAIM Accessibility ऑन करें।", SituationMood.CAUTION)
+            val ok = access.scrollDirection("UP")
+            return FastIntentResult.Handled(
+                if (ok) "ऊपर scroll कर दिया।" else "Screen पर scroll नहीं हो पाया।",
+                if (ok) SituationMood.SCROLL else SituationMood.CAUTION
+            )
         }
 
-        // 11. Direct Open App ("WhatsApp kholo", "YouTube kholo", "open Instagram")
-        val openMatch = Regex("^(?:open|kholo|chalao)\\s+(.+)|(.+?)\\s+(?:kholo|open karo|chalao)$", RegexOption.IGNORE_CASE).find(text)
+        // 11. Direct Single-App Open ("WhatsApp kholo", "व्हाट्सएप खोलो", "open Pinterest")
+        // Compound multi-step commands ("WhatsApp kholo aur Amit ko hi bhejo") bypass here to PhoneAgentLoop
+        val isCompoundAppAction = lower.containsAny(
+            " aur ", " and ", " ke ", " ko ", " me ", " pe ", " par ", " से ", " और ", " को ", " में ", " पर ",
+            "bhejo", "भेजो", "send", "search", "सर्च", "likho", "लिखो", "type", "play", "scroll", "स्क्रॉल",
+            "message", "मैसेज", "मेसेज", "call", "tap", "click"
+        )
+        val openMatch = if (!isCompoundAppAction) {
+            Regex(
+                "^(?:open|kholo|khol do|chalao|ओपन|खोलो|खोल दो|चलाओ)\\s+(.+)|(.+?)\\s+(?:kholo|khol do|open karo|open|chalao|ओपन करो|खोलो|खोल दो|चलाओ)$",
+                RegexOption.IGNORE_CASE
+            ).find(text)
+        } else null
         if (openMatch != null) {
-            val appName = (openMatch.groupValues[1].ifBlank { openMatch.groupValues[2] }).trim()
+            val rawTarget = (openMatch.groupValues[1].ifBlank { openMatch.groupValues[2] }).trim()
+            val appName = rawTarget
+                .replace(Regex("(?i)\\b(karo|kar do|please|app)\\b"), " ")
+                .replace(Regex("(करो|कर दो|ऐप)"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
             if (appName.isNotBlank()) {
                 val ok = JarvisAccess.instance?.launchAppWithFallback(appName) ?: launchPackageByName(appName)
                 return if (ok) {
                     FastIntentResult.Handled("$appName खोल दिया।", SituationMood.OPEN_APP)
                 } else {
-                    FastIntentResult.Handled("$appName app phone में नहीं मिला।", SituationMood.CAUTION)
+                    FastIntentResult.Handled("$appName app phone में नहीं मिला या open नहीं हो पाया।", SituationMood.CAUTION)
                 }
             }
         }
@@ -343,12 +448,24 @@ class FastIntentRouter(
     private fun launchPackageByName(appName: String): Boolean {
         return try {
             val pm = context.packageManager
+            val knownPkg = JarvisAccess.resolveKnownPackage(appName)
+            if (knownPkg != null) {
+                val knownLaunch = pm.getLaunchIntentForPackage(knownPkg)
+                    ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                if (knownLaunch != null) {
+                    context.startActivity(knownLaunch)
+                    return true
+                }
+            }
             val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val match = pm.queryIntentActivities(main, 0).firstOrNull {
-                it.loadLabel(pm).toString().contains(appName, ignoreCase = true)
+            val apps = pm.queryIntentActivities(main, PackageManager.MATCH_ALL)
+            val q = appName.lowercase().trim()
+            val match = apps.firstOrNull {
+                val label = it.loadLabel(pm).toString().lowercase()
+                label == q || label.contains(q) || (label.length >= 3 && q.contains(label))
             } ?: return false
             val launch = pm.getLaunchIntentForPackage(match.activityInfo.packageName)
-                ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) ?: return false
+                ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED) ?: return false
             context.startActivity(launch)
             true
         } catch (_: Exception) {

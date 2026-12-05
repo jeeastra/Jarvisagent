@@ -19,7 +19,7 @@ enum class JarvisRunState(val label: String) {
 }
 
 /**
- * Video-2 expressive eye shapes with natural blinking and saccades.
+ * Video-2 expressive eye shapes with natural blinking and saccades (strictly eyes-only, zero mouth).
  */
 enum class EyePose {
     CRESCENT_GAZE,
@@ -28,7 +28,15 @@ enum class EyePose {
     HALF_LID_FOCUSED,
     THINKING_CURIOUS,
     CURVED_HAPPY,
-    HOODED_DROOP
+    HOODED_DROOP,
+    SLEEPING,
+    LAUGH_EYES,
+    CRY_EYES,
+    BEEPING,
+    LOVE_HEARTS,
+    WINK_PLAYFUL,
+    SURPRISED_WIDE,
+    ANGRY_SERIOUS
 }
 
 /**
@@ -64,11 +72,14 @@ enum class TopActionVisual {
     DESIGN_SPARKLE,
     SOS_BEACON,
     CAUTION_HALO,
-    ERROR_ALERT
+    ERROR_ALERT,
+    BEEP_PULSE,
+    LAUGH_SPARKS,
+    HEART_GLOW
 }
 
 /**
- * Situation states for eyes expression & white-shadow action cue (no emojis).
+ * Situation states for eyes expression & white-shadow action cue (no emojis, no mouth).
  */
 enum class SituationMood {
     IDLE_DAY,
@@ -88,6 +99,9 @@ enum class SituationMood {
     PROUD,
     EMPATHETIC,
     SAD_COMFORT,
+    CRY,
+    BEEPING,
+    ANGRY,
     PLAYFUL,
     WINK,
     FOCUSED,
@@ -160,7 +174,7 @@ data class OverlaySettings(
 
 data class OrbSnapshot(
     val runState: JarvisRunState = JarvisRunState.IDLE,
-    val situation: SituationMood = SituationMood.IDLE_DAY,
+    val situation: SituationMood = SituationMood.SLEEPY,
     val audioLevel: Float = 0f,
     val statusDetail: String = "Ready",
     val liveTranscript: String = "",
@@ -194,7 +208,7 @@ object OrbStateBus {
 
     fun setRunState(runState: JarvisRunState, detail: String = runState.label) {
         val defaultMood = when (runState) {
-            JarvisRunState.IDLE -> if (isNightHour()) SituationMood.IDLE_NIGHT else SituationMood.IDLE_DAY
+            JarvisRunState.IDLE -> SituationMood.SLEEPY
             JarvisRunState.WAKE -> SituationMood.WAKE
             JarvisRunState.LISTENING -> SituationMood.LISTENING
             JarvisRunState.THINKING -> SituationMood.THINKING
@@ -211,6 +225,30 @@ object OrbStateBus {
                 situation = defaultMood,
                 statusDetail = detail,
                 wakeSequenceId = nextWakeSeq
+            )
+        }
+    }
+
+    fun setSpeakingWithMood(detectedMood: SituationMood, detail: String = "Speaking...") {
+        _state.update { current ->
+            val keptMood = when {
+                detectedMood != SituationMood.SPEAKING -> detectedMood
+                current.runState == JarvisRunState.SPEAKING &&
+                    current.situation !in setOf(
+                        SituationMood.SPEAKING,
+                        SituationMood.IDLE_DAY,
+                        SituationMood.IDLE_NIGHT,
+                        SituationMood.SLEEPY,
+                        SituationMood.WAKE,
+                        SituationMood.LISTENING,
+                        SituationMood.THINKING
+                    ) -> current.situation
+                else -> SituationMood.SPEAKING
+            }
+            current.copy(
+                runState = JarvisRunState.SPEAKING,
+                situation = keptMood,
+                statusDetail = detail
             )
         }
     }
@@ -254,20 +292,28 @@ object OrbStateBus {
      * and the pure White-Shadow TopActionVisual above the eyes.
      */
     fun resolveVisualStyle(snapshot: OrbSnapshot): Pair<EyePose, TopActionVisual> {
+        val isIdleSleepMood = snapshot.situation == SituationMood.IDLE_DAY ||
+            snapshot.situation == SituationMood.IDLE_NIGHT ||
+            snapshot.situation == SituationMood.SLEEPY
+
         val topVisual = when {
+            snapshot.runState == JarvisRunState.IDLE && isIdleSleepMood -> TopActionVisual.SLEEP_ZZZ
             snapshot.runState == JarvisRunState.ERROR -> TopActionVisual.ERROR_ALERT
             snapshot.runState == JarvisRunState.THINKING && snapshot.situation == SituationMood.THINKING -> TopActionVisual.THINKING_QUESTION
             snapshot.runState == JarvisRunState.LISTENING && snapshot.situation == SituationMood.LISTENING -> TopActionVisual.LISTENING_EQ
             snapshot.runState == JarvisRunState.TRAINING -> TopActionVisual.TRAINING_REC
             snapshot.runState == JarvisRunState.WAKE -> TopActionVisual.WAKE_HALO
             else -> when (snapshot.situation) {
-                SituationMood.IDLE_DAY -> TopActionVisual.NONE
-                SituationMood.IDLE_NIGHT, SituationMood.SLEEPY -> TopActionVisual.SLEEP_ZZZ
+                SituationMood.IDLE_DAY, SituationMood.IDLE_NIGHT, SituationMood.SLEEPY -> TopActionVisual.SLEEP_ZZZ
                 SituationMood.WAKE, SituationMood.SURPRISED -> TopActionVisual.WAKE_HALO
                 SituationMood.LISTENING -> TopActionVisual.LISTENING_EQ
                 SituationMood.THINKING, SituationMood.CURIOUS, SituationMood.NERD_STUDY -> TopActionVisual.THINKING_QUESTION
                 SituationMood.SPEAKING -> TopActionVisual.SPEAKING_WAVES
-                SituationMood.TRAINING_WATCH, SituationMood.MONITOR_ALERT -> TopActionVisual.TRAINING_REC
+                SituationMood.TRAINING_WATCH -> TopActionVisual.TRAINING_REC
+                SituationMood.BEEPING, SituationMood.MONITOR_ALERT -> TopActionVisual.BEEP_PULSE
+                SituationMood.JOY_LAUGH, SituationMood.PLAYFUL -> TopActionVisual.LAUGH_SPARKS
+                SituationMood.LOVE_WARM, SituationMood.SHY_SWEET -> TopActionVisual.HEART_GLOW
+                SituationMood.CRY, SituationMood.SAD_COMFORT, SituationMood.EMPATHETIC -> TopActionVisual.NONE
                 SituationMood.TRAINING_SAVED, SituationMood.SUCCESS, SituationMood.GRATEFUL,
                 SituationMood.THUMBS_UP, SituationMood.RELIEVED, SituationMood.SALUTE -> TopActionVisual.SUCCESS_CHECK
                 SituationMood.PHONE_AGENT, SituationMood.TAP, SituationMood.TYPE,
@@ -279,7 +325,7 @@ object OrbStateBus {
                 SituationMood.CALENDAR -> TopActionVisual.CALENDAR_TICK
                 SituationMood.WEATHER, SituationMood.MORNING_SUN -> TopActionVisual.WEATHER_SUN_CLOUD
                 SituationMood.NEWS -> TopActionVisual.NEWS_BROADCAST
-                SituationMood.MUSIC, SituationMood.JOY_LAUGH, SituationMood.CLAP -> TopActionVisual.MUSIC_NOTES
+                SituationMood.MUSIC, SituationMood.CLAP -> TopActionVisual.MUSIC_NOTES
                 SituationMood.SEARCH, SituationMood.TRAVEL -> TopActionVisual.SEARCH_LENS
                 SituationMood.CAMERA, SituationMood.VISION -> TopActionVisual.CAMERA_SHUTTER
                 SituationMood.YOUTUBE, SituationMood.GAME -> TopActionVisual.VIDEO_PLAY_FILM
@@ -289,36 +335,52 @@ object OrbStateBus {
                 SituationMood.TEMPERATURE -> TopActionVisual.THERMOMETER
                 SituationMood.FINANCE, SituationMood.SHOPPING -> TopActionVisual.FINANCE_COIN
                 SituationMood.DESIGN, SituationMood.HAPPY, SituationMood.EXCITED,
-                SituationMood.LOVE_WARM, SituationMood.PROUD, SituationMood.FIRE_HYPE,
-                SituationMood.MIND_BLOWN, SituationMood.COOL, SituationMood.PLAYFUL,
-                SituationMood.WINK, SituationMood.SHY_SWEET, SituationMood.FOOD -> TopActionVisual.DESIGN_SPARKLE
+                SituationMood.PROUD, SituationMood.FIRE_HYPE,
+                SituationMood.MIND_BLOWN, SituationMood.COOL,
+                SituationMood.WINK, SituationMood.FOOD -> TopActionVisual.DESIGN_SPARKLE
                 SituationMood.SOS_SIREN -> TopActionVisual.SOS_BEACON
-                SituationMood.CAUTION, SituationMood.DETERMINED -> TopActionVisual.CAUTION_HALO
-                SituationMood.ERROR, SituationMood.SHOCKED, SituationMood.EMPATHETIC, SituationMood.SAD_COMFORT -> TopActionVisual.ERROR_ALERT
+                SituationMood.CAUTION, SituationMood.DETERMINED, SituationMood.ANGRY -> TopActionVisual.CAUTION_HALO
+                SituationMood.ERROR, SituationMood.SHOCKED -> TopActionVisual.ERROR_ALERT
                 SituationMood.FOCUSED, SituationMood.STEALTH -> TopActionVisual.NONE
             }
         }
 
         val eyePose = when {
+            snapshot.runState == JarvisRunState.IDLE && isIdleSleepMood -> EyePose.SLEEPING
             snapshot.runState == JarvisRunState.ERROR -> EyePose.HOODED_DROOP
             snapshot.runState == JarvisRunState.LISTENING -> EyePose.WIDE_RINGS
             snapshot.runState == JarvisRunState.WAKE -> EyePose.WIDE_RINGS
             snapshot.runState == JarvisRunState.THINKING -> EyePose.THINKING_CURIOUS
             snapshot.runState == JarvisRunState.TRAINING -> EyePose.HALF_LID_FOCUSED
-            snapshot.runState == JarvisRunState.SPEAKING -> EyePose.HALF_MOON_BOUNCE
+            snapshot.runState == JarvisRunState.SPEAKING && snapshot.situation == SituationMood.SPEAKING -> EyePose.HALF_MOON_BOUNCE
             else -> when (snapshot.situation) {
-                SituationMood.WAKE, SituationMood.LISTENING, SituationMood.SURPRISED,
-                SituationMood.MIND_BLOWN, SituationMood.SOS_SIREN, SituationMood.SHOCKED,
+                SituationMood.IDLE_DAY, SituationMood.IDLE_NIGHT, SituationMood.SLEEPY -> EyePose.SLEEPING
+
+                SituationMood.WAKE, SituationMood.LISTENING,
                 SituationMood.CAMERA, SituationMood.VISION -> EyePose.WIDE_RINGS
 
-                SituationMood.HAPPY, SituationMood.JOY_LAUGH, SituationMood.EXCITED,
-                SituationMood.LOVE_WARM, SituationMood.GRATEFUL, SituationMood.THUMBS_UP,
-                SituationMood.CLAP, SituationMood.TRAINING_SAVED, SituationMood.SUCCESS,
+                SituationMood.SURPRISED, SituationMood.MIND_BLOWN, SituationMood.SHOCKED -> EyePose.SURPRISED_WIDE
+
+                SituationMood.JOY_LAUGH, SituationMood.PLAYFUL, SituationMood.CLAP -> EyePose.LAUGH_EYES
+
+                SituationMood.CRY, SituationMood.SAD_COMFORT, SituationMood.EMPATHETIC -> EyePose.CRY_EYES
+
+                SituationMood.BEEPING, SituationMood.ALARM_TIMER, SituationMood.SOS_SIREN,
+                SituationMood.MONITOR_ALERT, SituationMood.NOTIFICATION -> EyePose.BEEPING
+
+                SituationMood.LOVE_WARM, SituationMood.SHY_SWEET -> EyePose.LOVE_HEARTS
+
+                SituationMood.WINK, SituationMood.COOL -> EyePose.WINK_PLAYFUL
+
+                SituationMood.ANGRY, SituationMood.CAUTION -> EyePose.ANGRY_SERIOUS
+
+                SituationMood.HAPPY, SituationMood.EXCITED,
+                SituationMood.GRATEFUL, SituationMood.THUMBS_UP,
+                SituationMood.TRAINING_SAVED, SituationMood.SUCCESS,
                 SituationMood.PROUD, SituationMood.RELIEVED, SituationMood.MORNING_SUN -> EyePose.CURVED_HAPPY
 
-                SituationMood.SPEAKING, SituationMood.MUSIC, SituationMood.PLAYFUL,
-                SituationMood.WINK, SituationMood.COOL, SituationMood.FIRE_HYPE,
-                SituationMood.SHY_SWEET, SituationMood.GAME -> EyePose.HALF_MOON_BOUNCE
+                SituationMood.SPEAKING, SituationMood.MUSIC, SituationMood.FIRE_HYPE,
+                SituationMood.GAME -> EyePose.HALF_MOON_BOUNCE
 
                 SituationMood.THINKING, SituationMood.CURIOUS, SituationMood.NERD_STUDY -> EyePose.THINKING_CURIOUS
 
@@ -329,9 +391,7 @@ object OrbStateBus {
                 SituationMood.CALENDAR, SituationMood.DETERMINED, SituationMood.STEALTH,
                 SituationMood.SALUTE -> EyePose.HALF_LID_FOCUSED
 
-                SituationMood.IDLE_NIGHT, SituationMood.SLEEPY, SituationMood.EMPATHETIC,
-                SituationMood.SAD_COMFORT, SituationMood.ERROR, SituationMood.CAUTION,
-                SituationMood.TEMPERATURE -> EyePose.HOODED_DROOP
+                SituationMood.ERROR, SituationMood.TEMPERATURE -> EyePose.HOODED_DROOP
 
                 else -> EyePose.CRESCENT_GAZE
             }
@@ -344,6 +404,12 @@ object OrbStateBus {
         val lower = text.lowercase()
         return when {
             lower.containsAny("sos", "bachao", "emergency") -> SituationMood.SOS_SIREN
+            lower.containsAny("cry", "crying", "rona", "ro raha", "ro rahi", "aansu", "ansoo", "tear", "tears", "रो ", "रोना", "आँसू", "दुखी", "उदास", "dukhi", "udaas", "sad") -> SituationMood.CRY
+            lower.containsAny("haha", "hehe", "hihi", "lol", "lmao", "laugh", "funny", "joke", "chutkula", "mazak", "hasi", "haso", "हँस", "हसी", "हाहा", "मज़ाक", "चुटकुला") -> SituationMood.JOY_LAUGH
+            lower.containsAny("beep", "beeping", "ping", "buzz", "बीप") -> SituationMood.BEEPING
+            lower.containsAny("gussa", "angry", "naraz", "ghussa", "गुस्सा", "नाराज़") -> SituationMood.ANGRY
+            lower.containsAny("wink", "aankh mar", "आँख मार") -> SituationMood.WINK
+            lower.containsAny("wow", "omg", "shocked", "surprised", "baap re", "sach me", "अरे वाह") -> SituationMood.SURPRISED
             lower.containsAny("error", "fail", "galat", "nahi hua", "problem", "crash") -> SituationMood.SHOCKED
             lower.containsAny("warning", "careful", "dhyan", "confirm", "risky", "alert") -> SituationMood.CAUTION
             lower.containsAny("overheat", "garam", "temperature") -> SituationMood.TEMPERATURE
@@ -352,8 +418,6 @@ object OrbStateBus {
             lower.containsAny("battery") -> SituationMood.BATTERY
             lower.containsAny("youtube", "channel", "views", "subscribers", "video", "thumbnail", "reel") -> SituationMood.YOUTUBE
             lower.containsAny("code", "kotlin", "python", "javascript", "bug", "function", "compile") -> SituationMood.CODE
-            lower.containsAny("github", "commit", "push", "repo", "branch", "pull request") -> SituationMood.GITHUB_COMMIT
-            lower.containsAny("build", "apk", "gradle") -> SituationMood.GITHUB_BUILD
             lower.containsAny("weather", "mausam", "barish", "garmi", "thandi") -> SituationMood.WEATHER
             lower.containsAny("news", "khabar", "headlines") -> SituationMood.NEWS
             lower.containsAny("music", "gaana", "song", "spotify") -> SituationMood.MUSIC
@@ -373,20 +437,19 @@ object OrbStateBus {
             lower.containsAny("order", "amazon", "flipkart", "zomato", "shopping", "kharidna") -> SituationMood.SHOPPING
             lower.containsAny("padhai", "exam", "study", "notes", "book") -> SituationMood.NERD_STUDY
             lower.containsAny("good morning", "subah", "morning brief") -> SituationMood.MORNING_SUN
-            lower.containsAny("good night", "so ja", "neend", "sleep") -> SituationMood.SLEEPY
-            lower.containsAny("thank", "shukriya", "dhanyawad", "thanks") -> SituationMood.GRATEFUL
-            lower.containsAny("love", "pyar", "sweet", "miss you") -> SituationMood.LOVE_WARM
-            lower.containsAny("haha", "lol", "funny", "mazak", "hasi") -> SituationMood.JOY_LAUGH
+            lower.containsAny("good night", "so ja", "neend", "sleep", "सो जा", "नींद") -> SituationMood.SLEEPY
+            lower.containsAny("thank", "shukriya", "dhanyawad", "thanks", "शुक्रिया", "धन्यवाद") -> SituationMood.GRATEFUL
+            lower.containsAny("love", "pyar", "sweet", "miss you", "cute", "प्यार") -> SituationMood.LOVE_WARM
             lower.containsAny("mubarak", "badhai", "awesome", "mast", "zabardast", "amazing", "wah", "jeete") -> SituationMood.EXCITED
             lower.containsAny("mind blown", "crazy", "unbelievable", "khatarnak") -> SituationMood.MIND_BLOWN
             lower.containsAny("fire", "lit", "op ", "bawaal", "solid") -> SituationMood.FIRE_HYPE
             lower.containsAny("shabash", "proud", "party", "celebrate") -> SituationMood.PROUD
-            lower.containsAny("khush", "happy", "great", "badiya") -> SituationMood.HAPPY
-            lower.containsAny("sorry", "sad", "dukhi", "udaas", "thak", "tired", "tension") -> SituationMood.EMPATHETIC
+            lower.containsAny("khush", "happy", "great", "badiya", "बढ़िया", "खुश") -> SituationMood.HAPPY
+            lower.containsAny("sorry", "thak", "tired", "tension", "माफ़") -> SituationMood.EMPATHETIC
             lower.containsAny("relax", "shaant", "theek hai ab", "bach gaye") -> SituationMood.RELIEVED
-            lower.containsAny("tease", "naughty", "hehe", "pagal") -> SituationMood.PLAYFUL
+            lower.containsAny("tease", "naughty", "pagal") -> SituationMood.PLAYFUL
             lower.containsAny("secret", "chup", "quiet", "stealth") -> SituationMood.STEALTH
-            lower.containsAny("soch", "kya", "kyun", "kaise", "idea", "hmm") -> SituationMood.CURIOUS
+            lower.containsAny("soch", "kya", "kyun", "kaise", "idea", "hmm", "क्यों", "कैसे") -> SituationMood.CURIOUS
             lower.containsAny("done", "ho gaya", "complete", "ready", "success") -> SituationMood.SUCCESS
             lower.containsAny("cool", "swag", "chill", "bhai", "yaar") -> SituationMood.COOL
             lower.containsAny("yes sir", "roger", "boss", "salute") -> SituationMood.SALUTE
