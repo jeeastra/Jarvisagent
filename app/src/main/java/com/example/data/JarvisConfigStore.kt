@@ -27,6 +27,7 @@ data class JarvisRuntimeConfig(
     val title: String = "SAIM",
     val userName: String = "Boss",
     val wakeWord: String = "saim",
+    val stopWord: String = "stop",
     val orbHueDegrees: Float = 0f,
     val showChatOnHome: Boolean = true,
     val fontScaleMultiplier: Float = 1.0f,
@@ -90,6 +91,7 @@ class JarvisConfigStore(context: Context) {
         val TITLE = stringPreferencesKey("ui_title")
         val USER_NAME = stringPreferencesKey("user_name")
         val WAKE_WORD = stringPreferencesKey("wake_word")
+        val STOP_WORD = stringPreferencesKey("stop_word")
         val ORB_HUE = floatPreferencesKey("orb_hue")
         val SHOW_CHAT_HOME = booleanPreferencesKey("show_chat_home")
         val FONT_SCALE = floatPreferencesKey("font_scale")
@@ -151,6 +153,7 @@ class JarvisConfigStore(context: Context) {
             title = effectiveTitle,
             userName = p[Keys.USER_NAME] ?: "Boss",
             wakeWord = effectiveWake,
+            stopWord = (p[Keys.STOP_WORD] ?: "stop").lowercase().trim().ifBlank { "stop" },
             orbHueDegrees = p[Keys.ORB_HUE] ?: 0f,
             showChatOnHome = p[Keys.SHOW_CHAT_HOME] ?: true,
             fontScaleMultiplier = p[Keys.FONT_SCALE] ?: 1.0f,
@@ -210,6 +213,7 @@ class JarvisConfigStore(context: Context) {
             p[Keys.TITLE] = updated.title
             p[Keys.USER_NAME] = updated.userName
             p[Keys.WAKE_WORD] = updated.wakeWord.lowercase().trim().ifBlank { "saim" }
+            p[Keys.STOP_WORD] = updated.stopWord.lowercase().trim().ifBlank { "stop" }
             p[Keys.ORB_HUE] = updated.orbHueDegrees
             p[Keys.SHOW_CHAT_HOME] = updated.showChatOnHome
             p[Keys.FONT_SCALE] = updated.fontScaleMultiplier
@@ -321,6 +325,7 @@ class JarvisConfigStore(context: Context) {
             val json = JSONObject().apply {
                 put("title", cfg.title)
                 put("wakeWord", cfg.wakeWord)
+                put("stopWord", cfg.stopWord)
                 put("orbHueDegrees", cfg.orbHueDegrees)
                 put("showChatOnHome", cfg.showChatOnHome)
                 put("overlayEnabled", cfg.overlay.enabled)

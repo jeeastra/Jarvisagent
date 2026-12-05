@@ -86,7 +86,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     val locationHelper = LocationHelper(ctx)
     val deviceTools = DeviceToolsHelper(ctx)
     private val fastRouter = FastIntentRouter(ctx, configStore, dao, deviceTools)
-    private val phoneAgent = PhoneAgentLoop(aiRouter)
+    private val phoneAgent = PhoneAgentLoop(ctx, aiRouter)
     val monitorManager = PhoneMonitorManager(ctx, configStore, dao)
     val externalTools = ExternalDataTools(ctx)
     val youtubeManager = YouTubeManager(ctx, configStore, aiRouter)
@@ -212,6 +212,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 val cfg = configStore.getConfig()
                 OrbStateBus.setHue(cfg.orbHueDegrees)
                 OrbStateBus.setOverlaySettings(cfg.overlay)
+                voiceIn.setWakeWord(cfg.wakeWord)
+                voiceIn.setStopWord(cfg.stopWord)
                 voiceIn.setRecognitionLanguage(cfg.speakingLanguageStyle)
                 monitorManager.runTick { alertMsg, _ ->
                     viewModelScope.launch {
@@ -491,10 +493,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     return@launch
                 }
 
-                // Exit conversation phrase handling
-                val lowTrim = text.lowercase().trimEnd('.', '!', '?')
-                if (lowTrim in setOf("stop", "bye", "ok bye", "okay bye", "goodbye", "band ho ja", "band karo", "chup ho ja", "bas karo")) {
-                    val byeMsg = "ठीक है, जब ज़रूरत हो तब सैम बोलना।"
+                // Exit conversation / Stop word -> put SAIM to sleep until wakeWord ("saim") is spoken again
+                val lowTrim = text.lowercase().trimEnd('.', '!', '?', '।')
+                if (VoiceInputManager.matchesStopWord(text, cfg.stopWord)) {
+                    voiceIn.endConversationToStandby()
+                    val byeMsg = "ठीक है, जब ज़रूरत हो तब ${cfg.wakeWord} बोलना।"
+                    OrbStateBus.setSituation(SituationMood.SLEEPY, detail = "Sleeping...")
                     dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = byeMsg))
                     voiceOut.enqueueSentence(byeMsg)
                     return@launch
@@ -514,6 +518,20 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 when (val fast = fastRouter.tryHandle(text)) {
                     is FastIntentResult.Handled -> {
                         OrbStateBus.setSituation(fast.mood, detail = fast.spokenReply)
+                        dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = fast.spokenReply))
+                        dao.insertActivityLog(ActivityLogEntity(category = "VOICE", emoji = "", summary = text))
+                        voiceOut.enqueueSentence(fast.spokenReply)
+                        return@launch
+                    }
+                    is FastIntentResult.CreatureDemo -> {
+                        OrbStateBus.triggerCreatureAction(
+                            mood = fast.mood,
+                            gesture = fast.gesture,
+                            number = fast.number,
+                            motion = fast.motion,
+                            durationMs = fast.durationMs,
+                            detail = fast.detail.ifBlank { fast.spokenReply }
+                        )
                         dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = fast.spokenReply))
                         dao.insertActivityLog(ActivityLogEntity(category = "VOICE", emoji = "", summary = text))
                         voiceOut.enqueueSentence(fast.spokenReply)
@@ -642,6 +660,17 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         voiceIn.setWakeWord(newWake)
                         dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = "wake = $newWake"))
                         voiceOut.enqueueSentence("Wake word ab $newWake set kar diya hai.")
+                        return@launch
+                    }
+                }
+                val stopWordMatch = Regex("(?i)stop word\\s+([a-zA-Z0-9]+)(?:\\s+(?:rakho|karo|set))?").find(text)
+                if (stopWordMatch != null) {
+                    val newStop = stopWordMatch.groupValues[1].lowercase().trim()
+                    if (newStop.length >= 2) {
+                        configStore.updateConfig { it.copy(stopWord = newStop) }
+                        voiceIn.setStopWord(newStop)
+                        dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = "stopWord = $newStop"))
+                        voiceOut.enqueueSentence("Stop word ab '$newStop' set kar diya hai.")
                         return@launch
                     }
                 }
@@ -1034,7 +1063,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val access = JarvisAccess.instance
             if (access == null) {
-                dao.insertChatMessage(ChatMessageEntity(role = "warning", text = "Control test fail: SAIM Accessibility service on nahi hai."))
+                dao.insertChatMessage(ChatMessageEntity(role = "warning", text = JarvisAccess.diagnoseUnavailable(ctx)))
                 return@launch
             }
             OrbStateBus.setSituation(SituationMood.PHONE_AGENT, detail = "Control Test: Opening Settings")
@@ -1227,8 +1256,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private suspend fun executeGuestRestrictedCommand(text: String) {
         val lower = text.lowercase().trimEnd('.', '!', '?')
 
-        if (lower in setOf("stop", "bye", "ok bye", "okay bye", "goodbye", "band ho ja", "band karo", "chup ho ja", "bas karo")) {
-            val byeMsg = "जी ठीक है, ज़रूरत हो तो सैम बोलिएगा।"
+        if (VoiceInputManager.matchesStopWord(text, config.value.stopWord)) {
+            voiceIn.endConversationToStandby()
+            val byeMsg = "जी ठीक है, ज़रूरत हो तो ${config.value.wakeWord} बोलिएगा।"
+            OrbStateBus.setSituation(SituationMood.SLEEPY, detail = "Sleeping...")
             dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = byeMsg))
             voiceOut.enqueueSentence(byeMsg)
             return
@@ -1251,10 +1282,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             "settings", "limit", "quiet hours", "wake word", "orb ", "overlay", "wallpaper",
             "shortcut", "youtube login", "youtube report", "youtube playlist", "youtube comment",
             "insta stats", "meta stats", "meta report", "github", "commit", "revert",
-            "open ", "kholo", "chalao", "tap ", "scroll ", "click ", "dnd", "brightness",
+            "open ", "kholo", "tap ", "scroll ", "click ", "dnd", "brightness",
             "auto rotate", "alarm ", "torch", "flashlight", "local bhasha", "style reset",
             "bolne ka style", "allow guest", "guest permission", "guest lock"
-        )
+        ) && FastIntentRouter.parseMusicCommand(text) == null
         if (isRestrictedOwnerAction) {
             val lockedMsg = "माफ़ कीजिए जी, यह personal data और phone control सिर्फ़ Boss के लिए locked है। मैं आपके लिए सामान्य सवाल, मौसम, ख़बरें, समय या music में मदद कर सकता हूँ।"
             OrbStateBus.setSituation(SituationMood.CAUTION, detail = "Boss Only Action")
@@ -1280,7 +1311,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             voiceOut.enqueueSentence(msg)
             return
         }
-        if (lower.containsAny("pause music", "gaana roko", "music band", "play music", "next song", "agla gaana", "volume badhao", "volume kam")) {
+        if (FastIntentRouter.parseMusicCommand(text) != null || lower.containsAny("volume badhao", "volume kam", "awaaz badhao", "awaaz kam")) {
             val fast = fastRouter.tryHandle(text)
             if (fast is FastIntentResult.Handled) {
                 val politeReply = "जी, ${fast.spokenReply}"

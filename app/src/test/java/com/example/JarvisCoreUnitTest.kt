@@ -250,4 +250,86 @@ class JarvisCoreUnitTest {
         assertEquals("com.instagram.android", com.example.accessibility.JarvisAccess.resolveKnownPackage("इंस्टाग्राम"))
         assertEquals("com.google.android.youtube", com.example.accessibility.JarvisAccess.resolveKnownPackage("यूट्यूब"))
     }
+
+    @Test
+    fun stopWord_matchesConfiguredAndNaturalPhrasesWithoutStealingMediaCommands() {
+        assertTrue(com.example.voice.VoiceInputManager.matchesStopWord("stop", "stop"))
+        assertTrue(com.example.voice.VoiceInputManager.matchesStopWord("saim stop", "stop"))
+        assertTrue(com.example.voice.VoiceInputManager.matchesStopWord("sunna band karo", "stop"))
+        assertTrue(com.example.voice.VoiceInputManager.matchesStopWord("so jao", "stop"))
+        assertTrue(com.example.voice.VoiceInputManager.matchesStopWord("स्टॉप", "stop"))
+        assertTrue(com.example.voice.VoiceInputManager.matchesStopWord("freeze", "freeze"))
+        assertTrue(com.example.voice.VoiceInputManager.matchesStopWord("saim freeze", "freeze"))
+        assertTrue(!com.example.voice.VoiceInputManager.matchesStopWord("gaana band karo", "stop"))
+        assertTrue(!com.example.voice.VoiceInputManager.matchesStopWord("gane chalao", "stop"))
+    }
+
+    @Test
+    fun musicAndNotifications_parseHindiAndHinglishQueriesAccurately() {
+        val playGeneric = com.example.ai.FastIntentRouter.parseMusicCommand("gane chalao")
+        assertTrue(playGeneric is com.example.ai.FastIntentRouter.MusicVoiceCommand.Play)
+        assertEquals("", (playGeneric as com.example.ai.FastIntentRouter.MusicVoiceCommand.Play).query)
+
+        val playSpecific = com.example.ai.FastIntentRouter.parseMusicCommand("Kesariya gaana chalao")
+        assertTrue(playSpecific is com.example.ai.FastIntentRouter.MusicVoiceCommand.Play)
+        assertEquals("Kesariya", (playSpecific as com.example.ai.FastIntentRouter.MusicVoiceCommand.Play).query)
+
+        val playDevanagari = com.example.ai.FastIntentRouter.parseMusicCommand("गाने चलाओ")
+        assertTrue(playDevanagari is com.example.ai.FastIntentRouter.MusicVoiceCommand.Play)
+
+        val nextSong = com.example.ai.FastIntentRouter.parseMusicCommand("agla gaana")
+        assertTrue(nextSong is com.example.ai.FastIntentRouter.MusicVoiceCommand.Next)
+
+        val pauseSong = com.example.ai.FastIntentRouter.parseMusicCommand("gaana roko")
+        assertTrue(pauseSong is com.example.ai.FastIntentRouter.MusicVoiceCommand.Pause)
+
+        assertTrue(com.example.ai.FastIntentRouter.isNotificationReadQuery("notification padh ke batao"))
+        assertTrue(com.example.ai.FastIntentRouter.isNotificationReadQuery("mere notifications sunao"))
+        assertTrue(com.example.ai.FastIntentRouter.isNotificationReadQuery("नोटिफिकेशन पढ़ के बताओ"))
+        assertTrue(!com.example.ai.FastIntentRouter.isNotificationReadQuery("notification panel"))
+    }
+
+    @Test
+    fun creatureActionsAndHands_triggerOnlyForSpecificRequestsAndHideNormally() {
+        val bounce = com.example.ai.FastIntentRouter.parseCreatureActionCommand("bounce hoke dikhao")
+        assertNotNull(bounce)
+        assertEquals(com.example.orb.CreatureMotion.BOUNCE, bounce!!.motion)
+        assertEquals(com.example.orb.HandGesture.CELEBRATE_UP, bounce.gesture)
+
+        val numThree = com.example.ai.FastIntentRouter.parseCreatureActionCommand("3 ungli dikhao")
+        assertNotNull(numThree)
+        assertEquals(com.example.orb.HandGesture.NUMBER_COUNT, numThree!!.gesture)
+        assertEquals(3, numThree.number)
+
+        val numFiveWord = com.example.ai.FastIntentRouter.parseCreatureActionCommand("paanch dikhao")
+        assertNotNull(numFiveWord)
+        assertEquals(com.example.orb.HandGesture.NUMBER_COUNT, numFiveWord!!.gesture)
+        assertEquals(5, numFiveWord.number)
+
+        val laugh = com.example.ai.FastIntentRouter.parseCreatureActionCommand("has ke dikhao")
+        assertNotNull(laugh)
+        assertEquals(SituationMood.JOY_LAUGH, laugh!!.mood)
+
+        // Timers must not hijack number display
+        val timer = com.example.ai.FastIntentRouter.parseCreatureActionCommand("5 minute ka timer dikhao")
+        assertEquals(null, timer)
+
+        // Normal states keep EMO hands hidden
+        OrbStateBus.setRunState(com.example.orb.JarvisRunState.IDLE)
+        assertEquals(com.example.orb.HandGesture.NONE, OrbStateBus.state.value.handGesture)
+        OrbStateBus.setRunState(com.example.orb.JarvisRunState.LISTENING)
+        assertEquals(com.example.orb.HandGesture.NONE, OrbStateBus.state.value.handGesture)
+        OrbStateBus.setSituation(SituationMood.HAPPY)
+        assertEquals(com.example.orb.HandGesture.NONE, OrbStateBus.state.value.handGesture)
+
+        // Triggering number action activates EMO hands
+        OrbStateBus.triggerCreatureAction(
+            mood = SituationMood.COOL,
+            gesture = com.example.orb.HandGesture.NUMBER_COUNT,
+            number = 4,
+            motion = com.example.orb.CreatureMotion.NONE
+        )
+        assertEquals(com.example.orb.HandGesture.NUMBER_COUNT, OrbStateBus.state.value.handGesture)
+        assertEquals(4, OrbStateBus.state.value.handNumber)
+    }
 }

@@ -1,5 +1,6 @@
 package com.example.automation
 
+import android.content.Context
 import com.example.accessibility.JarvisAccess
 import com.example.ai.AiRouter
 import com.example.orb.JarvisRunState
@@ -8,9 +9,11 @@ import com.example.orb.SituationMood
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 
-class PhoneAgentLoop(private val aiRouter: AiRouter) {
+class PhoneAgentLoop(
+    private val context: Context,
+    private val aiRouter: AiRouter
+) {
 
     suspend fun runGoal(
         goal: String,
@@ -19,7 +22,7 @@ class PhoneAgentLoop(private val aiRouter: AiRouter) {
         onNeedsRiskConfirmation: suspend (String) -> Boolean
     ): String = withContext(Dispatchers.IO) {
         val access = JarvisAccess.instance
-            ?: return@withContext "Accessibility service चालू नहीं है। पहले Settings में जाकर SAIM Accessibility ऑन करें, तभी मैं phone चला पाऊँगा।"
+            ?: return@withContext JarvisAccess.diagnoseUnavailable(context)
 
         JarvisAccess.isAgentLoopActive = true
         try {
@@ -27,9 +30,11 @@ class PhoneAgentLoop(private val aiRouter: AiRouter) {
         val history = mutableListOf<String>()
         var succeededActionCount = 0
         var rejectedEarlyDoneCount = 0
+        var lastScreenLabel = "Unknown"
 
         for (step in 1..maxSteps) {
             val screen = access.refreshScreenTree()
+            if (screen.appLabel.isNotBlank()) lastScreenLabel = screen.appLabel
             val visionHint = if (screen.nodes.isEmpty()) {
                 OrbStateBus.setSituation(SituationMood.VISION, detail = "Vision reading screen...")
                 val bmp = access.captureScreenBitmap()
@@ -94,7 +99,7 @@ class PhoneAgentLoop(private val aiRouter: AiRouter) {
                         rejectedEarlyDoneCount++
                         if (rejectedEarlyDoneCount >= 2) {
                             OrbStateBus.setSituation(SituationMood.CAUTION, detail = "No action run")
-                            return@withContext "Phone screen पर यह action run नहीं हो पाया। कृपया app या Accessibility check करें।"
+                            return@withContext "Screen ($lastScreenLabel) पर '$goal' के लिए सही option या button नहीं मिल पाया। कृपया target screen खोलकर दोबारा बोलें।"
                         }
                         history.add("step $step: done -> REJECTED (0 actions executed so far; actually use open_app/tap/type/scroll or return fail)")
                         continue
@@ -214,8 +219,19 @@ class PhoneAgentLoop(private val aiRouter: AiRouter) {
         return@withContext if (succeededActionCount > 0) {
             "मैंने $succeededActionCount steps run किए, लेकिन पूरा task finish होने से पहले max steps पूरे हो गए — कृपया screen check कर लें।"
         } else {
-            OrbStateBus.setSituation(SituationMood.CAUTION, detail = "Control failed")
-            "Phone control run नहीं हो पाया। कृपया जांचें कि SAIM Accessibility सही से ऑन है।"
+            val currentAvail = JarvisAccess.instance
+            if (currentAvail == null) {
+                OrbStateBus.setSituation(SituationMood.CAUTION, detail = "Accessibility disconnected")
+                JarvisAccess.diagnoseUnavailable(context)
+            } else {
+                OrbStateBus.setSituation(SituationMood.CAUTION, detail = "Target not found")
+                val reason = history.lastOrNull()?.substringAfter("-> ")?.take(90).orEmpty()
+                if (reason.isNotBlank()) {
+                    "Screen ($lastScreenLabel) पर यह task पूरा नहीं हो पाया ($reason)।"
+                } else {
+                    "Screen ($lastScreenLabel) पर यह action पूरा नहीं हो पाया। कृपया target app या screen खोलकर बोलें।"
+                }
+            }
         }
         } finally {
             JarvisAccess.isAgentLoopActive = false

@@ -1,11 +1,14 @@
 package com.example.ai
 
+import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
+import android.net.Uri
 import android.os.BatteryManager
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.KeyEvent
 import com.example.accessibility.JarvisAccess
@@ -14,8 +17,11 @@ import com.example.data.JarvisConfigStore
 import com.example.data.JarvisDao
 import com.example.features.DeviceToolsHelper
 import com.example.notifications.JarvisNotif
+import com.example.orb.CreatureMotion
+import com.example.orb.HandGesture
 import com.example.orb.OrbStateBus
 import com.example.orb.SituationMood
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -24,6 +30,16 @@ sealed interface FastIntentResult {
     data class Handled(
         val spokenReply: String,
         val mood: SituationMood
+    ) : FastIntentResult
+
+    data class CreatureDemo(
+        val spokenReply: String,
+        val mood: SituationMood,
+        val gesture: HandGesture = HandGesture.NONE,
+        val number: Int = 0,
+        val motion: CreatureMotion = CreatureMotion.NONE,
+        val durationMs: Long = 5500L,
+        val detail: String = ""
     ) : FastIntentResult
 
     data class StartTraining(val taskHint: String) : FastIntentResult
@@ -81,6 +97,9 @@ class FastIntentRouter(
         // 2d. Voice To-Do & Reminders control
         parseTodoOrReminderVoiceCommand(text)?.let { return it }
 
+        // 2e. Interactive Creature Animations, EMO Hand Gestures & Number Counting (1..10)
+        parseCreatureActionCommand(text)?.let { return it }
+
         // 3. Check Learned Trained Tasks FIRST (ultra-fast zero-LLM replay!)
         val trainedTasks = dao.getAllTrainedTasks()
         val matchedTask = TaskTrainingManager.findMatchingTask(lower, trainedTasks)
@@ -90,29 +109,34 @@ class FastIntentRouter(
 
         // 4. Live screen / current app query (never guess)
         if (lower.containsAny("kaun sa app khula", "kis app me hoon", "which app is open", "home screen pe hoon", "screen pe kya hai")) {
-            val state = JarvisAccess.liveState.value
+            val access = JarvisAccess.instance
+                ?: return FastIntentResult.Handled(JarvisAccess.diagnoseUnavailable(context), SituationMood.CAUTION)
+            val state = access.refreshScreenTree()
             val reply = when {
                 state.isHomeScreen -> "अभी तुम home screen पर हो।"
                 state.appLabel.isNotBlank() && state.appLabel != "Unknown" -> "अभी ${state.appLabel} खुला हुआ है।"
-                else -> "Screen का पता नहीं चल पा रहा, एक बार Accessibility check कर लो।"
+                else -> "Screen पर अभी कोई readable app नहीं दिख रहा।"
             }
             return FastIntentResult.Handled(reply, SituationMood.FOCUSED)
         }
 
-        // 4a. Read Notifications cleanly with explicit Notification Listener permission check
-        if (lower.containsAny(
-                "notification batao", "notifications batao", "notification padho", "notifications padho",
-                "kya notification", "koi notification", "read notification", "check notification",
-                "नोटिफिकेशन बताओ", "नोटिफिकेशन पढ़ो", "कोई नोटिफिकेशन", "क्या नोटिफिकेशन"
-            )
-        ) {
-            val enabledListeners = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners").orEmpty()
-            val hasNotifAccess = JarvisNotif.instance != null || enabledListeners.contains(context.packageName, ignoreCase = true)
+        // 4a. Read Notifications cleanly with explicit Notification Listener check + rebind recovery
+        if (isNotificationReadQuery(text)) {
+            val hasNotifAccess = JarvisNotif.instance != null || JarvisNotif.isEnabledInSettings(context)
             if (!hasNotifAccess) {
+                runCatching {
+                    context.startActivity(
+                        Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
                 return FastIntentResult.Handled(
-                    "जी, Notification Access permission अभी चालू नहीं है। पहले Settings में जाकर SAIM को Notification Access दें, तभी मैं notifications पढ़ पाऊँगा।",
+                    "Notification Access permission अभी चालू नहीं है। मैंने Notification Access settings खोल दी है — वहाँ SAIM को ऑन करें, तभी मैं notifications पढ़ पाऊँगा।",
                     SituationMood.CAUTION
                 )
+            }
+            if (JarvisNotif.instance == null) {
+                JarvisNotif.requestRebindIfEnabled(context)
+                delay(450L)
             }
             JarvisNotif.instance?.refreshActive()
             return FastIntentResult.Handled(JarvisNotif.buildReadableSummary(), SituationMood.NOTIFICATION)
@@ -238,23 +262,33 @@ class FastIntentRouter(
             return FastIntentResult.Handled(msg, if (ok) SituationMood.SUCCESS else SituationMood.CAUTION)
         }
 
-        // 8. Volume / Media
+        // 8. Volume / Media / Music Playback
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        if (am != null && lower.containsAny("volume badhao", "awaaz badhao", "volume up")) {
+        if (am != null && lower.containsAny("volume badhao", "awaaz badhao", "volume up", "आवाज़ बढ़ाओ")) {
             am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
             return FastIntentResult.Handled("आवाज़ थोड़ी बढ़ा दी।", SituationMood.COOL)
         }
-        if (am != null && lower.containsAny("volume kam", "awaaz kam", "volume down")) {
+        if (am != null && lower.containsAny("volume kam", "awaaz kam", "volume down", "आवाज़ कम")) {
             am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
             return FastIntentResult.Handled("आवाज़ कम कर दी।", SituationMood.COOL)
         }
-        if (am != null && lower.containsAny("next song", "agla gaana", "next track")) {
-            sendMediaKey(am, KeyEvent.KEYCODE_MEDIA_NEXT)
-            return FastIntentResult.Handled("अगला गाना लगा दिया।", SituationMood.MUSIC)
-        }
-        if (am != null && lower.containsAny("pause music", "gaana roko", "music band", "play music", "gaana chalao")) {
-            sendMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
-            return FastIntentResult.Handled("Music toggle कर दिया।", SituationMood.MUSIC)
+        parseMusicCommand(text)?.let { musicCmd ->
+            val reply = when (musicCmd) {
+                is MusicVoiceCommand.Next -> {
+                    if (am != null) sendMediaKey(am, KeyEvent.KEYCODE_MEDIA_NEXT)
+                    "अगला गाना लगा दिया।"
+                }
+                is MusicVoiceCommand.Previous -> {
+                    if (am != null) sendMediaKey(am, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                    "पिछला गाना लगा दिया।"
+                }
+                is MusicVoiceCommand.Pause -> {
+                    if (am != null) sendMediaKey(am, KeyEvent.KEYCODE_MEDIA_PAUSE)
+                    "गाना रोक दिया है।"
+                }
+                is MusicVoiceCommand.Play -> playMusicSmart(am, musicCmd.query)
+            }
+            return FastIntentResult.Handled(reply, SituationMood.MUSIC)
         }
 
         // 9. Floating Overlay & Orb Appearance voice adjustments
@@ -319,7 +353,7 @@ class FastIntentRouter(
         }
         if (lower in setOf("back", "back jao", "peeche jao", "पीछे जाओ", "बैक", "बैक जाओ")) {
             val access = JarvisAccess.instance
-                ?: return FastIntentResult.Handled("जी, बैक जाने के लिए पहले Settings में SAIM Accessibility ऑन करें।", SituationMood.CAUTION)
+                ?: return FastIntentResult.Handled(JarvisAccess.diagnoseUnavailable(context), SituationMood.CAUTION)
             val ok = access.globalActionByName("BACK")
             return FastIntentResult.Handled(
                 if (ok) "पीछे आ गए।" else "बैक action अभी screen पर काम नहीं किया।",
@@ -328,7 +362,7 @@ class FastIntentRouter(
         }
         if (lower in setOf("home", "home screen", "home jao", "होम जाओ", "होम स्क्रीन")) {
             val access = JarvisAccess.instance
-                ?: return FastIntentResult.Handled("Home screen पर जाने के लिए पहले SAIM Accessibility ऑन करें।", SituationMood.CAUTION)
+                ?: return FastIntentResult.Handled(JarvisAccess.diagnoseUnavailable(context), SituationMood.CAUTION)
             val ok = access.globalActionByName("HOME")
             return FastIntentResult.Handled(
                 if (ok) "Home screen पर आ गए।" else "Home पर जाना अभी काम नहीं किया।",
@@ -337,16 +371,16 @@ class FastIntentRouter(
         }
         if (lower in setOf("recent apps", "recents", "recent kholo", "रीसेंट ऐप्स")) {
             val access = JarvisAccess.instance
-                ?: return FastIntentResult.Handled("Recent apps दिखाने के लिए SAIM Accessibility ऑन होना ज़रूरी है।", SituationMood.CAUTION)
+                ?: return FastIntentResult.Handled(JarvisAccess.diagnoseUnavailable(context), SituationMood.CAUTION)
             val ok = access.globalActionByName("RECENTS")
             return FastIntentResult.Handled(
                 if (ok) "Recent apps खोल दिए।" else "Recent apps नहीं खुल पाए।",
                 if (ok) SituationMood.PHONE_AGENT else SituationMood.CAUTION
             )
         }
-        if (lower in setOf("notifications kholo", "notification panel", "notifications dikhao", "नोटिफिकेशन खोलो", "नोटिफिकेशन दिखाओ")) {
+        if (lower in setOf("notifications kholo", "notification panel", "notifications dikhao", "notification bar", "नोटिफिकेशन खोलो", "नोटिफिकेशन दिखाओ", "नोटिफिकेशन पैनल")) {
             val access = JarvisAccess.instance
-                ?: return FastIntentResult.Handled("Notification panel खोलने के लिए SAIM Accessibility ऑन करें।", SituationMood.CAUTION)
+                ?: return FastIntentResult.Handled(JarvisAccess.diagnoseUnavailable(context), SituationMood.CAUTION)
             val ok = access.globalActionByName("NOTIFICATIONS")
             return FastIntentResult.Handled(
                 if (ok) "Notification panel नीचे कर दिया।" else "Notification panel नहीं खुल पाया।",
@@ -355,7 +389,7 @@ class FastIntentRouter(
         }
         if (lower in setOf("quick settings", "control center", "क्विक सेटिंग्स")) {
             val access = JarvisAccess.instance
-                ?: return FastIntentResult.Handled("Quick settings खोलने के लिए SAIM Accessibility ऑन करें।", SituationMood.CAUTION)
+                ?: return FastIntentResult.Handled(JarvisAccess.diagnoseUnavailable(context), SituationMood.CAUTION)
             val ok = access.globalActionByName("QUICK_SETTINGS")
             return FastIntentResult.Handled(
                 if (ok) "Quick settings खोल दी।" else "Quick settings नहीं खुल पाई।",
@@ -364,7 +398,7 @@ class FastIntentRouter(
         }
         if (lower.containsAny("screenshot lo", "take screenshot", "screen shot lo", "स्क्रीनशॉट लो", "स्क्रीनशॉट ले")) {
             val access = JarvisAccess.instance
-                ?: return FastIntentResult.Handled("Screenshot लेने के लिए SAIM Accessibility ऑन करें।", SituationMood.CAUTION)
+                ?: return FastIntentResult.Handled(JarvisAccess.diagnoseUnavailable(context), SituationMood.CAUTION)
             val ok = access.globalActionByName("SCREENSHOT")
             return FastIntentResult.Handled(
                 if (ok) "Screenshot ले लिया।" else "इस device पर Accessibility screenshot काम नहीं किया।",
@@ -373,7 +407,7 @@ class FastIntentRouter(
         }
         if (lower in setOf("scroll down", "niche scroll karo", "neeche scroll karo", "niche karo", "नीचे स्क्रॉल करो", "नीचे करो")) {
             val access = JarvisAccess.instance
-                ?: return FastIntentResult.Handled("Scroll करने के लिए SAIM Accessibility ऑन करें।", SituationMood.CAUTION)
+                ?: return FastIntentResult.Handled(JarvisAccess.diagnoseUnavailable(context), SituationMood.CAUTION)
             val ok = access.scrollDirection("DOWN")
             return FastIntentResult.Handled(
                 if (ok) "नीचे scroll कर दिया।" else "Screen पर scroll नहीं हो पाया।",
@@ -382,7 +416,7 @@ class FastIntentRouter(
         }
         if (lower in setOf("scroll up", "upar scroll karo", "oopar scroll karo", "upar karo", "ऊपर स्क्रॉल करो", "ऊपर करो")) {
             val access = JarvisAccess.instance
-                ?: return FastIntentResult.Handled("Scroll करने के लिए SAIM Accessibility ऑन करें।", SituationMood.CAUTION)
+                ?: return FastIntentResult.Handled(JarvisAccess.diagnoseUnavailable(context), SituationMood.CAUTION)
             val ok = access.scrollDirection("UP")
             return FastIntentResult.Handled(
                 if (ok) "ऊपर scroll कर दिया।" else "Screen पर scroll नहीं हो पाया।",
@@ -445,6 +479,97 @@ class FastIntentRouter(
         }
     }
 
+    private suspend fun playMusicSmart(am: AudioManager?, songQuery: String): String {
+        val pm = context.packageManager
+        val cleanQuery = songQuery.trim()
+        if (cleanQuery.isNotBlank()) {
+            // 1. Standard Android Media Play From Search (works with Spotify, YT Music, Apple Music, etc.)
+            val mediaSearchIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+                putExtra(SearchManager.QUERY, cleanQuery)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (mediaSearchIntent.resolveActivity(pm) != null) {
+                val started = runCatching { context.startActivity(mediaSearchIntent); true }.getOrDefault(false)
+                if (started) {
+                    delay(1200L)
+                    if (am != null && !am.isMusicActive) {
+                        sendMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY)
+                    }
+                    return "'$cleanQuery' गाना प्ले कर रहा हूँ!"
+                }
+            }
+            // 2. Spotify URI fallback if installed
+            val spotifyLaunch = pm.getLaunchIntentForPackage("com.spotify.music")
+            if (spotifyLaunch != null) {
+                val spotifyUriIntent = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:${Uri.encode(cleanQuery)}"))
+                    .setPackage("com.spotify.music")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (runCatching { context.startActivity(spotifyUriIntent); true }.getOrDefault(false)) {
+                    return "Spotify पर '$cleanQuery' खोल दिया है।"
+                }
+            }
+            // 3. YouTube / YT Music search fallback
+            val ytPkg = listOf("com.google.android.apps.youtube.music", "com.google.android.youtube")
+                .firstOrNull { pm.getLaunchIntentForPackage(it) != null }
+            val ytIntent = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(cleanQuery)}")
+            ).apply {
+                if (ytPkg != null) setPackage(ytPkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (runCatching { context.startActivity(ytIntent); true }.getOrDefault(false)) {
+                return "'$cleanQuery' के लिए YouTube खोल दिया है।"
+            }
+            return "'$cleanQuery' चलाने के लिए फोन में कोई म्यूजिक ऐप नहीं मिला।"
+        }
+
+        // Generic "gane chalao" / "play music"
+        if (am != null) {
+            if (!am.isMusicActive) {
+                sendMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY)
+                delay(480L)
+            }
+            if (am.isMusicActive) {
+                return "गाना प्ले कर दिया है!"
+            }
+        }
+
+        // No active player in memory — launch an installed music app and press Play
+        val musicCategoryIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MUSIC)
+        val catApps = runCatching { pm.queryIntentActivities(musicCategoryIntent, PackageManager.MATCH_ALL) }.getOrDefault(emptyList())
+        val knownMusicPkgs = listOf(
+            "com.spotify.music",
+            "com.google.android.apps.youtube.music",
+            "com.jio.media.jiobeats",
+            "com.gaana",
+            "com.bsbportal.music",
+            "com.apple.android.music",
+            "com.amazon.mp3",
+            "com.sec.android.app.music",
+            "com.miui.player",
+            "com.google.android.youtube"
+        )
+        val targetPkg = knownMusicPkgs.firstOrNull { pm.getLaunchIntentForPackage(it) != null }
+            ?: catApps.firstOrNull()?.activityInfo?.packageName
+        if (targetPkg != null) {
+            val launch = pm.getLaunchIntentForPackage(targetPkg)
+                ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            if (launch != null && runCatching { context.startActivity(launch); true }.getOrDefault(false)) {
+                delay(1000L)
+                if (am != null && !am.isMusicActive) {
+                    sendMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY)
+                }
+                val appLabel = runCatching {
+                    pm.getApplicationLabel(pm.getApplicationInfo(targetPkg, 0)).toString()
+                }.getOrDefault("Music app")
+                return "$appLabel खोलकर गाना चलाने की कोशिश कर दी है।"
+            }
+        }
+        return "फोन में कोई म्यूजिक ऐप एक्टिव नहीं मिला। कृपया किसी गाने का नाम बोलें या Spotify खोलें।"
+    }
+
     private fun launchPackageByName(appName: String): Boolean {
         return try {
             val pm = context.packageManager
@@ -473,6 +598,13 @@ class FastIntentRouter(
         }
     }
 
+    sealed interface MusicVoiceCommand {
+        data object Next : MusicVoiceCommand
+        data object Previous : MusicVoiceCommand
+        data object Pause : MusicVoiceCommand
+        data class Play(val query: String = "") : MusicVoiceCommand
+    }
+
     companion object {
         private val QUICK_GREETINGS = setOf(
             "hi", "hii", "hello", "hey",
@@ -494,6 +626,276 @@ class FastIntentRouter(
         }
 
         private fun String.containsAny(vararg keys: String): Boolean = keys.any { this.contains(it) }
+
+        fun isNotificationReadQuery(rawText: String): Boolean {
+            val lower = rawText.trim().lowercase()
+            if (!lower.contains("notification") && !lower.contains("नोटिफिकेशन")) return false
+            // Keep panel/shade opening separate
+            if (lower in setOf(
+                    "notifications kholo", "notification panel", "notifications dikhao",
+                    "notification bar", "नोटिफिकेशन खोलो", "नोटिफिकेशन दिखाओ", "नोटिफिकेशन पैनल"
+                )
+            ) {
+                return false
+            }
+            return lower.containsAny(
+                "padh", "bata", "suna", "check", "read", "kya", "koi", "new", "naya", "naye",
+                "mere", "aaya", "aaye", "aayi", "पढ़", "बता", "सुना", "रीड", "चेक",
+                "क्या", "कोई", "नया", "नये", "मेरे", "आया", "आए", "आई"
+            )
+        }
+
+        fun parseMusicCommand(rawText: String): MusicVoiceCommand? {
+            val text = rawText.trim()
+            val lower = text.lowercase().trimEnd('.', '!', '?', '।')
+            if (lower.containsAny("next song", "agla gaana", "agla gana", "next gaana", "next track", "gaana badlo", "gana change", "अगला गाना", "नेक्स्ट सॉन्ग")) {
+                return MusicVoiceCommand.Next
+            }
+            if (lower.containsAny("previous song", "pichhla gaana", "pichla gaana", "prev track", "पिछला गाना")) {
+                return MusicVoiceCommand.Previous
+            }
+            if (lower.containsAny(
+                    "pause music", "music pause", "gaana roko", "gana roko", "gane roko",
+                    "music band", "gaana band", "gana band", "stop music", "stop song",
+                    "गाना रोको", "गाना बंद", "म्यूजिक बंद", "म्यूजिक रोको"
+                )
+            ) {
+                return MusicVoiceCommand.Pause
+            }
+
+            // Specific song/artist play: "<query> gaana/song/music chalao/bajao" or "play <query> song/music"
+            val beforeKeyword = Regex(
+                "(?i)^(.+?)\\s+(?:ke\\s+)?(?:gaana|gana|gane|gaane|song|songs|music|गाना|गाने|गीत)\\s+(?:chalao|chala do|bajao|baja do|lagao|sunao|play|play karo|चलाओ|चला दो|बजाओ|सुनाओ|लगाओ)(?:\\s+karo)?$"
+            ).find(text)
+            if (beforeKeyword != null) {
+                val q = beforeKeyword.groupValues[1]
+                    .replace(Regex("(?i)^(saim|sam|jarvis|koi|ek|कोई|एक|अच्छा|new|naya|naye)\\b"), "")
+                    .trim()
+                return MusicVoiceCommand.Play(q)
+            }
+            val afterKeyword = Regex(
+                "(?i)^(?:please\\s+)?(?:play|chalao|bajao|sunao|चलाओ|बजाओ)\\s+(?:the\\s+)?(?:song|songs|music|gaana|gana|gane|track|गाना|गाने)\\s+(.+)$"
+            ).find(text)
+            if (afterKeyword != null) {
+                val q = afterKeyword.groupValues[1]
+                    .replace(Regex("(?i)\\b(chalao|bajao|play|please|करो|चलाओ)\\b"), "")
+                    .trim()
+                return MusicVoiceCommand.Play(q)
+            }
+
+            if (lower.containsAny(
+                    "play music", "play song", "play songs", "music chalao", "music bajao", "music play",
+                    "gaana chalao", "gana chalao", "gane chalao", "gaane chalao",
+                    "gaana chala do", "gana chala do", "gane chala do", "gane chalane",
+                    "gaana bajao", "gana bajao", "gane bajao", "gaane bajao",
+                    "gaana lagao", "gana lagao", "gane lagao", "song chalao", "songs chalao",
+                    "गाना चलाओ", "गाने चलाओ", "गाना बजाओ", "गाने बजाओ", "म्यूजिक चलाओ", "गाना सुनाओ"
+                )
+            ) {
+                return MusicVoiceCommand.Play("")
+            }
+            return null
+        }
+
+        private val NUMBER_WORD_MAP = mapOf(
+            "1" to 1, "one" to 1, "ek" to 1, "एक" to 1,
+            "2" to 2, "two" to 2, "do" to 2, "दो" to 2,
+            "3" to 3, "three" to 3, "teen" to 3, "तीन" to 3,
+            "4" to 4, "four" to 4, "char" to 4, "chaar" to 4, "चार" to 4,
+            "5" to 5, "five" to 5, "paanch" to 5, "panch" to 5, "पांच" to 5, "पाँच" to 5,
+            "6" to 6, "six" to 6, "chhah" to 6, "chhe" to 6, "che" to 6, "छह" to 6, "छे" to 6,
+            "7" to 7, "seven" to 7, "saat" to 7, "sat" to 7, "सात" to 7,
+            "8" to 8, "eight" to 8, "aath" to 8, "ath" to 8, "आठ" to 8,
+            "9" to 9, "nine" to 9, "nau" to 9, "नौ" to 9,
+            "10" to 10, "ten" to 10, "das" to 10, "दस" to 10
+        )
+
+        fun parseCreatureActionCommand(rawText: String): FastIntentResult.CreatureDemo? {
+            val text = rawText.trim()
+            val lower = text.lowercase().trimEnd('.', '!', '?', '।')
+            if (lower.isBlank()) return null
+
+            // Avoid stealing timers/alarms/volume/reminders
+            val blockedUnits = lower.containsAny(
+                "alarm", "timer", "minute", "min ", "ghante", "ghanta", "hour",
+                "volume", "percent", "brightness", "rupay", "limit"
+            )
+
+            // 1. EMO finger number display (1..10)
+            val wantsNumberDisplay = !blockedUnits && lower.containsAny(
+                "dikhao", "dikha", "ungli", "ungliya", "ungliyan", "finger", "fingers",
+                "count", "gin ", "ginti", "number", "haath se", "hath se",
+                "दिखाओ", "दिखा", "उंगली", "उंगलियां", "गिन", "नंबर", "हाथ से"
+            )
+            if (wantsNumberDisplay) {
+                val digitNum = Regex("\\b(10|[1-9])\\b").find(lower)?.groupValues?.get(1)?.toIntOrNull()
+                val wordNum = if (digitNum == null) {
+                    lower.split(Regex("[\\s,]+")).firstNotNullOfOrNull { tok ->
+                        // Avoid matching "no" unless explicitly with "number"/"dikhao" etc.; still require explicit number context
+                        NUMBER_WORD_MAP[tok]
+                    }
+                } else digitNum
+                if (wordNum != null && wordNum in 1..10) {
+                    return FastIntentResult.CreatureDemo(
+                        spokenReply = "ये देखो $wordNum!",
+                        mood = SituationMood.COOL,
+                        gesture = HandGesture.NUMBER_COUNT,
+                        number = wordNum,
+                        motion = CreatureMotion.NONE,
+                        durationMs = 6000L,
+                        detail = "Number $wordNum"
+                    )
+                }
+            }
+
+            // 2. Body Motion animations
+            if (lower.containsAny(
+                    "bounce hoke", "bounce ho ke", "bounce kar", "bounce dikhao",
+                    "uchhal ke", "uchhal kar", "jump kar", "jump karke", "kood ke",
+                    "बाउंस हो", "बाउंस कर", "उछल के", "कूद के"
+                ) || lower == "bounce"
+            ) {
+                return FastIntentResult.CreatureDemo(
+                    spokenReply = "ये लो, bounce हो के दिखा दिया!",
+                    mood = SituationMood.EXCITED,
+                    gesture = HandGesture.CELEBRATE_UP,
+                    motion = CreatureMotion.BOUNCE,
+                    durationMs = 5500L,
+                    detail = "Bouncing!"
+                )
+            }
+            if (lower.containsAny("dance kar", "dance dikhao", "nach ke", "naach ke", "डांस कर", "नाच के")) {
+                return FastIntentResult.CreatureDemo(
+                    spokenReply = "लो देखो मेरा dance!",
+                    mood = SituationMood.EXCITED,
+                    gesture = HandGesture.CELEBRATE_UP,
+                    motion = CreatureMotion.DANCE,
+                    durationMs = 6000L,
+                    detail = "Dancing!"
+                )
+            }
+            if (lower.containsAny("spin kar", "ghoom ke", "ghum ke", "स्पिन कर", "घूम के", "चक्कर खा")) {
+                return FastIntentResult.CreatureDemo(
+                    spokenReply = "लो, घूम के दिखा दिया!",
+                    mood = SituationMood.PLAYFUL,
+                    gesture = HandGesture.NONE,
+                    motion = CreatureMotion.SPIN,
+                    durationMs = 5000L,
+                    detail = "Spinning!"
+                )
+            }
+            if (lower.containsAny("wiggle kar", "hil ke dikhao", "हिल के दिखाओ")) {
+                return FastIntentResult.CreatureDemo(
+                    spokenReply = "ये लो wiggle!",
+                    mood = SituationMood.PLAYFUL,
+                    gesture = HandGesture.NONE,
+                    motion = CreatureMotion.WIGGLE,
+                    durationMs = 5000L,
+                    detail = "Wiggling!"
+                )
+            }
+
+            // 3. Specific EMO Hand Gestures
+            if (lower.containsAny("hath hilao", "haath hilao", "hath dikhao", "haath dikhao", "wave kar", "wave hand", "हाथ हिलाओ", "हाथ दिखाओ")) {
+                return FastIntentResult.CreatureDemo(
+                    spokenReply = "ये लो, हाथ हिला दिया!",
+                    mood = SituationMood.SALUTE,
+                    gesture = HandGesture.WAVE,
+                    motion = CreatureMotion.NONE,
+                    durationMs = 5500L,
+                    detail = "Waving!"
+                )
+            }
+            if (lower.containsAny("tali bajao", "taali bajao", "clap kar", "clapping", "ताली बजाओ", "क्लैप")) {
+                return FastIntentResult.CreatureDemo(
+                    spokenReply = "तालियाँ!",
+                    mood = SituationMood.CLAP,
+                    gesture = HandGesture.CLAP,
+                    motion = CreatureMotion.BOUNCE,
+                    durationMs = 5500L,
+                    detail = "Clapping!"
+                )
+            }
+            if (lower.containsAny("thumbs up", "angootha dikhao", "अंगूठा दिखाओ")) {
+                return FastIntentResult.CreatureDemo(
+                    spokenReply = "एकदम बढ़िया, Thumbs up!",
+                    mood = SituationMood.THUMBS_UP,
+                    gesture = HandGesture.THUMBS_UP,
+                    motion = CreatureMotion.NONE,
+                    durationMs = 5500L,
+                    detail = "Thumbs Up!"
+                )
+            }
+            if (lower.containsAny("heart dikhao", "dil dikhao", "दिल दिखाओ")) {
+                return FastIntentResult.CreatureDemo(
+                    spokenReply = "ये तुम्हारे लिए दिल!",
+                    mood = SituationMood.LOVE_WARM,
+                    gesture = HandGesture.HEART,
+                    motion = CreatureMotion.NONE,
+                    durationMs = 5500L,
+                    detail = "Heart!"
+                )
+            }
+
+            // 4. Expressive Eye Animations on request
+            if (lower.containsAny("has ke dikhao", "hans ke dikhao", "hasi dikhao", "laugh karke", "हँस के दिखाओ", "हंस के दिखाओ")) {
+                return FastIntentResult.CreatureDemo(
+                    spokenReply = "हाहाहा, ये देखो!",
+                    mood = SituationMood.JOY_LAUGH,
+                    motion = CreatureMotion.BOUNCE,
+                    durationMs = 5500L,
+                    detail = "Laughing!"
+                )
+            }
+            if (lower.containsAny("ro ke dikhao", "rona dikhao", "cry karke", "रो के दिखाओ")) {
+                return FastIntentResult.CreatureDemo(
+                    spokenReply = "अरे, ये लो रो के दिखा दिया।",
+                    mood = SituationMood.CRY,
+                    motion = CreatureMotion.WIGGLE,
+                    durationMs = 5500L,
+                    detail = "Crying..."
+                )
+            }
+            if (lower.containsAny("gussa dikhao", "angry hoke", "गुस्सा दिखाओ")) {
+                return FastIntentResult.CreatureDemo(
+                    spokenReply = "देखो मेरा गुस्सा!",
+                    mood = SituationMood.ANGRY,
+                    motion = CreatureMotion.WIGGLE,
+                    durationMs = 5000L,
+                    detail = "Angry!"
+                )
+            }
+            if (lower.containsAny("beep kar", "beep karke", "बीप करो")) {
+                return FastIntentResult.CreatureDemo(
+                    spokenReply = "बीप बीप!",
+                    mood = SituationMood.BEEPING,
+                    motion = CreatureMotion.BOUNCE,
+                    durationMs = 5000L,
+                    detail = "Beep!"
+                )
+            }
+            if (lower.containsAny("aankh maro", "wink kar", "आँख मारो")) {
+                return FastIntentResult.CreatureDemo(
+                    spokenReply = "ये लो wink!",
+                    mood = SituationMood.WINK,
+                    motion = CreatureMotion.NONE,
+                    durationMs = 4500L,
+                    detail = "Wink!"
+                )
+            }
+            if (lower.containsAny("celebrate kar", "khush hoke dikhao", "खुश हो के दिखाओ")) {
+                return FastIntentResult.CreatureDemo(
+                    spokenReply = "वाह, पार्टी टाइम!",
+                    mood = SituationMood.EXCITED,
+                    gesture = HandGesture.CELEBRATE_UP,
+                    motion = CreatureMotion.BOUNCE,
+                    durationMs = 5500L,
+                    detail = "Celebrate!"
+                )
+            }
+
+            return null
+        }
 
         fun parseSpeakingStyleVoiceCommand(rawText: String): FastIntentResult.TeachSpeakingStyle? {
             val text = rawText.trim()

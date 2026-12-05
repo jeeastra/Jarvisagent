@@ -75,6 +75,10 @@ class SaimEyesRenderer {
     private var prevTopVisual: TopActionVisual? = null
     private var topTransProgress = 1f
 
+    private var smoothHandPresence = 0f
+    private var lastHandGesture: HandGesture = HandGesture.NONE
+    private var lastHandNumber: Int = 0
+
     private fun ensureShadersForSize(side: Float) {
         if (abs(cachedSide - side) <= 1.5f && squareWhiteShader != null) return
         cachedSide = side
@@ -212,154 +216,498 @@ class SaimEyesRenderer {
         }
         canvas.drawRoundRect(squareRect, cornerR, cornerR, strokePaint)
 
+        val nowMs = System.currentTimeMillis()
+        val actionActive = snapshot.actionExpiresAtMs == 0L || nowMs <= snapshot.actionExpiresAtMs
+        val effectiveHandGesture = if (actionActive) snapshot.handGesture else HandGesture.NONE
+        val effectiveHandNumber = if (actionActive) snapshot.handNumber else 0
+        val effectiveMotion = if (actionActive) snapshot.creatureMotion else CreatureMotion.NONE
+
+        if (effectiveHandGesture != HandGesture.NONE) {
+            lastHandGesture = effectiveHandGesture
+            lastHandNumber = effectiveHandNumber
+        }
+        val targetHandPresence = if (effectiveHandGesture != HandGesture.NONE) 1f else 0f
+        smoothHandPresence += (targetHandPresence - smoothHandPresence) * (dt * 11f).coerceIn(0.08f, 1f)
+
         val introElapsed = (timeSec - wakeStartTimeSec).coerceAtLeast(0f)
-        val introDuration = 2.20f
+        val introDuration = 0.68f
 
         val saveCount = canvas.save()
         shapePath.reset()
         shapePath.addRoundRect(squareRect, cornerR, cornerR, Path.Direction.CW)
         canvas.clipPath(shapePath)
 
-        if (introElapsed < introDuration) {
-            val p = (introElapsed / introDuration).coerceIn(0f, 1f)
-            drawMascotBounceIntro(canvas, cx, cy, side, p)
-            if (p > 0.82f) {
-                val reveal = easeOutCubic(((p - 0.82f) / 0.18f).coerceIn(0f, 1f))
-                drawEyesAndTopAction(canvas, cx, cy, side, timeSec, dt, snapshot, smoothAudio, pulseSpeed, reveal)
-            }
-        } else {
-            drawEyesAndTopAction(canvas, cx, cy, side, timeSec, dt, snapshot, smoothAudio, pulseSpeed, 1f)
-        }
+        drawOriginalEyesAndHandsStage(
+            canvas = canvas,
+            cx = cx,
+            cy = cy,
+            side = side,
+            timeSec = timeSec,
+            dt = dt,
+            snapshot = snapshot,
+            audioLevel = smoothAudio,
+            pulseSpeed = pulseSpeed,
+            introProgress = if (introElapsed < introDuration) (introElapsed / introDuration).coerceIn(0f, 1f) else 1f,
+            motion = effectiveMotion,
+            handGesture = if (effectiveHandGesture != HandGesture.NONE) effectiveHandGesture else lastHandGesture,
+            handNumber = if (effectiveHandGesture != HandGesture.NONE) effectiveHandNumber else lastHandNumber,
+            handPresence = smoothHandPresence
+        )
 
         canvas.restoreToCount(saveCount)
     }
 
     /**
-     * Cute white mascot logo bounces joyfully backward into deep perspective until it vanishes,
-     * then smoothly gives way to the rounded-square SAIM eyes.
+     * Original pure-black rounded-square SAIM eyes stage with smooth wake reveal,
+     * interactive voice motions (bounce, dance, spin, wiggle), and EMO-style robotic hands
+     * shown strictly on specific gestures / finger-number requests.
      */
-    private fun drawMascotBounceIntro(
+    private fun drawOriginalEyesAndHandsStage(
         canvas: Canvas,
         cx: Float,
         cy: Float,
         side: Float,
-        p: Float
+        timeSec: Float,
+        dt: Float,
+        snapshot: OrbSnapshot,
+        audioLevel: Float,
+        pulseSpeed: Float,
+        introProgress: Float,
+        motion: CreatureMotion,
+        handGesture: HandGesture,
+        handNumber: Int,
+        handPresence: Float
     ) {
+        val speed = pulseSpeed.coerceIn(0.5f, 2.0f)
+        val t = timeSec * speed
+
         var posX = cx
-        var posY = cy + side * 0.03f
-        var scale = 1f
+        var posY = cy
         var stretchX = 1f
         var stretchY = 1f
         var tiltDeg = 0f
-        var alphaFactor = 1f
 
-        when {
-            p < 0.14f -> {
-                val k = easeOutBack((p / 0.14f).coerceIn(0f, 1f))
-                scale = 0.72f + 0.28f * k
-                alphaFactor = (p / 0.10f).coerceIn(0f, 1f)
+        when (motion) {
+            CreatureMotion.BOUNCE -> {
+                val hopPhase = (t * 2.2f) % 1f
+                val arc = sin(hopPhase * PI.toFloat()).coerceIn(0f, 1f)
+                val squash = (1f - arc) * (1f - arc) * (1f - arc)
+                posY = cy - arc * side * 0.11f + squash * side * 0.025f
+                stretchY = (1f + 0.14f * arc - 0.12f * squash).coerceIn(0.85f, 1.16f)
+                stretchX = (1f / kotlin.math.sqrt(stretchY)).coerceIn(0.88f, 1.14f)
+                tiltDeg = sin(t * 7.2f) * 5.5f
             }
-
-            p < 0.26f -> {
-                // Anticipation squash before bounding into the background
-                val sp = ((p - 0.14f) / 0.12f).coerceIn(0f, 1f)
-                val squash = sin(sp * PI.toFloat())
-                stretchX = 1f + 0.14f * squash
-                stretchY = 1f - 0.16f * squash
-                posY = cy + side * (0.03f + 0.045f * squash)
+            CreatureMotion.DANCE -> {
+                val beat = abs(sin(t * 5.5f))
+                posX = cx + sin(t * 3.6f) * side * 0.055f
+                posY = cy - beat * side * 0.065f
+                stretchY = 0.94f + 0.10f * beat
+                stretchX = 1.05f - 0.08f * beat
+                tiltDeg = sin(t * 3.6f) * 10f
             }
-
-            else -> {
-                val bp = ((p - 0.26f) / 0.66f).coerceIn(0f, 1f)
-                val depthEase = easeInOutCubic(bp)
-                // Shrink smoothly into distance across 3 receding hops
-                scale = (1f - bp * 0.90f).coerceIn(0.04f, 1f)
-                scale *= (1f - 0.25f * depthEase)
-
-                val hops = bp * 3.0f
-                val hopIdx = hops.toInt().coerceIn(0, 2)
-                val localH = (hops - hopIdx).coerceIn(0f, 1f)
-                val bounceArc = sin(localH * PI.toFloat()).coerceIn(0f, 1f)
-                val amp = when (hopIdx) {
-                    0 -> side * 0.22f
-                    1 -> side * 0.12f
-                    else -> side * 0.055f
-                }
-
-                // Graceful curved path backward like the attached GIF
-                posX = cx + sin(bp * PI.toFloat()) * side * 0.14f
-                val baselineY = cy + side * (0.03f - 0.12f * bp)
-                posY = baselineY - bounceArc * amp
-
-                // Stretch when airborne, squash gently on each bounce touch
-                val squashPulse = (1f - bounceArc) * (1f - bounceArc) * (1f - bounceArc)
-                stretchY = (1f + 0.14f * bounceArc - 0.12f * squashPulse).coerceIn(0.84f, 1.16f)
-                stretchX = (1f / kotlin.math.sqrt(stretchY)).coerceIn(0.88f, 1.12f)
-                tiltDeg = sin(bp * PI.toFloat() * 3.0f) * (9f * (1f - bp * 0.4f))
-
-                alphaFactor = if (p < 0.72f) {
-                    1f
-                } else {
-                    (1f - ((p - 0.72f) / 0.20f).coerceIn(0f, 1f))
-                }
+            CreatureMotion.SPIN -> {
+                val spinP = easeInOutCubic((t * 0.85f) % 1f)
+                tiltDeg = spinP * 360f
+                posY = cy - sin(spinP * PI.toFloat()) * side * 0.05f
             }
+            CreatureMotion.WIGGLE -> {
+                tiltDeg = sin(t * 12f) * 9f
+                posX = cx + sin(t * 12f) * side * 0.022f
+            }
+            CreatureMotion.NONE -> Unit
         }
 
-        if (alphaFactor <= 0.015f || scale <= 0.02f) return
-
-        val headW = side * 0.56f * scale * stretchX
-        val headH = side * 0.415f * scale * stretchY
-        val hw = headW * 0.5f
-        val hh = headH * 0.5f
-
-        drawCachedGlow(
-            canvas = canvas,
-            shader = mascotGlowShader,
-            baseRadius = mascotGlowRadius,
-            gx = posX,
-            gy = posY,
-            scale = (scale * 1.08f).coerceAtLeast(0.08f),
-            alphaFactor = alphaFactor
-        )
+        // Smooth wake bloom: pinpoint glow expands cleanly into the expressive glowing white eyes
+        val eyesReveal = if (introProgress < 1f) {
+            val haloAlpha = (1f - easeOutCubic(introProgress)).coerceIn(0f, 1f)
+            if (haloAlpha > 0.02f) {
+                drawCachedGlow(
+                    canvas = canvas,
+                    shader = mascotGlowShader,
+                    baseRadius = mascotGlowRadius,
+                    gx = posX,
+                    gy = posY,
+                    scale = 0.35f + 0.85f * easeOutCubic(introProgress),
+                    alphaFactor = haloAlpha
+                )
+            }
+            easeOutBack(introProgress).coerceIn(0.18f, 1.04f)
+        } else 1f
 
         canvas.save()
         canvas.translate(posX, posY)
         if (abs(tiltDeg) > 0.1f) canvas.rotate(tiltDeg)
+        if (abs(stretchX - 1f) > 0.005f || abs(stretchY - 1f) > 0.005f) {
+            canvas.scale(stretchX, stretchY)
+        }
 
-        // Exact rounded-pill mascot silhouette matching the attached GIF character
-        shapePath.reset()
-        shapePath.moveTo(0f, -hh)
-        shapePath.cubicTo(hw * 0.59f, -hh, hw, -hh * 0.72f, hw, 0f)
-        shapePath.cubicTo(hw, hh * 0.72f, hw * 0.59f, hh, 0f, hh)
-        shapePath.cubicTo(-hw * 0.59f, hh, -hw, hh * 0.72f, -hw, 0f)
-        shapePath.cubicTo(-hw, -hh * 0.72f, -hw * 0.59f, -hh, 0f, -hh)
-        shapePath.close()
+        // Keep original eyes prominent while leaving clean side room for conditional EMO hands
+        val eyesSide = side * (1f - 0.10f * handPresence)
+        drawEyesAndTopAction(
+            canvas = canvas,
+            cx = 0f,
+            cy = 0f,
+            side = eyesSide,
+            timeSec = timeSec,
+            dt = dt,
+            snapshot = snapshot,
+            audioLevel = audioLevel,
+            pulseSpeed = pulseSpeed,
+            revealScale = eyesReveal
+        )
 
-        val bodyAlpha = (255 * alphaFactor).toInt().coerceIn(0, 255)
-        fillPaint.color = Color.argb(bodyAlpha, 255, 255, 255)
-        canvas.drawPath(shapePath, fillPaint)
+        if (handPresence > 0.02f && handGesture != HandGesture.NONE) {
+            val handAlpha = (255f * handPresence).toInt().coerceIn(0, 255)
+            drawEmoRoboticHands(
+                canvas = canvas,
+                hw = side * 0.25f,
+                hh = side * 0.23f,
+                t = t,
+                alpha = handAlpha,
+                gesture = handGesture,
+                number = handNumber,
+                presence = handPresence
+            )
+        }
 
-        // Twin expressive dark oval eyes positioned low-center inside the white head
-        val eyeOffsetX = hw * 0.517f
-        val eyeOffsetY = hh * 0.302f
-        val eyeRx = hw * 0.121f
-        val eyeRy = hh * 0.191f
-        fillPaint.color = Color.argb(bodyAlpha, 5, 6, 10)
+        canvas.restore()
+    }
+
+    /**
+     * EMO-inspired cute white robotic arms & articulated finger hands, rendered ONLY during
+     * specific gestures (number counting 1..10, wave, thumbs up, clap, heart, stop, celebrate).
+     */
+    private fun drawEmoRoboticHands(
+        canvas: Canvas,
+        hw: Float,
+        hh: Float,
+        t: Float,
+        alpha: Int,
+        gesture: HandGesture,
+        number: Int,
+        presence: Float
+    ) {
+        if (alpha <= 4) return
+        val armScale = 0.72f + 0.28f * presence
+        val shoulderY = hh * 0.14f
+
+        when (gesture) {
+            HandGesture.NONE -> Unit
+
+            HandGesture.NUMBER_COUNT -> {
+                val count = number.coerceIn(1, 10)
+                val rightCount = if (count <= 5) count else count - 5
+                val leftCount = if (count > 5) 5 else 0
+
+                if (leftCount > 0) {
+                    drawEmoFingerArm(
+                        canvas = canvas,
+                        isLeft = true,
+                        shoulderX = -hw * 0.92f,
+                        shoulderY = shoulderY,
+                        palmCx = -hw * (1.28f * armScale),
+                        palmCy = -hh * 0.12f + sin(t * 2.8f) * hh * 0.03f,
+                        unit = hw * 0.165f,
+                        fingerCount = leftCount,
+                        tiltDeg = -10f,
+                        alpha = alpha
+                    )
+                } else {
+                    // Subtle resting EMO arm stub on left
+                    drawEmoRestingArm(canvas, isLeft = true, hw = hw, hh = hh, alpha = alpha)
+                }
+
+                drawEmoFingerArm(
+                    canvas = canvas,
+                    isLeft = false,
+                    shoulderX = hw * 0.92f,
+                    shoulderY = shoulderY,
+                    palmCx = hw * (1.28f * armScale),
+                    palmCy = -hh * 0.12f + sin(t * 2.8f + 0.6f) * hh * 0.03f,
+                    unit = hw * 0.165f,
+                    fingerCount = rightCount,
+                    tiltDeg = 10f,
+                    alpha = alpha
+                )
+            }
+
+            HandGesture.WAVE -> {
+                drawEmoRestingArm(canvas, isLeft = true, hw = hw, hh = hh, alpha = alpha)
+                val waveTilt = 16f + sin(t * 10.5f) * 20f
+                val waveY = -hh * 0.24f + sin(t * 5.2f) * hh * 0.04f
+                drawEmoFingerArm(
+                    canvas = canvas,
+                    isLeft = false,
+                    shoulderX = hw * 0.92f,
+                    shoulderY = shoulderY,
+                    palmCx = hw * (1.30f * armScale),
+                    palmCy = waveY,
+                    unit = hw * 0.165f,
+                    fingerCount = 5,
+                    tiltDeg = waveTilt,
+                    alpha = alpha
+                )
+            }
+
+            HandGesture.THUMBS_UP -> {
+                drawEmoRestingArm(canvas, isLeft = true, hw = hw, hh = hh, alpha = alpha)
+                val bob = sin(t * 4.5f) * hh * 0.04f
+                drawEmoThumbsUpArm(
+                    canvas = canvas,
+                    shoulderX = hw * 0.92f,
+                    shoulderY = shoulderY,
+                    palmCx = hw * (1.28f * armScale),
+                    palmCy = -hh * 0.06f + bob,
+                    unit = hw * 0.175f,
+                    alpha = alpha
+                )
+            }
+
+            HandGesture.CLAP -> {
+                val clapCycle = abs(sin(t * 9.5f))
+                val shiftX = clapCycle * hw * 0.14f
+                val u = hw * 0.155f
+                drawEmoFingerArm(
+                    canvas = canvas,
+                    isLeft = true,
+                    shoulderX = -hw * 0.92f,
+                    shoulderY = shoulderY,
+                    palmCx = -hw * (1.24f * armScale) + shiftX,
+                    palmCy = hh * 0.12f,
+                    unit = u,
+                    fingerCount = 5,
+                    tiltDeg = 22f - clapCycle * 10f,
+                    alpha = alpha
+                )
+                drawEmoFingerArm(
+                    canvas = canvas,
+                    isLeft = false,
+                    shoulderX = hw * 0.92f,
+                    shoulderY = shoulderY,
+                    palmCx = hw * (1.24f * armScale) - shiftX,
+                    palmCy = hh * 0.12f,
+                    unit = u,
+                    fingerCount = 5,
+                    tiltDeg = -22f + clapCycle * 10f,
+                    alpha = alpha
+                )
+            }
+
+            HandGesture.HEART -> {
+                val pulse = sin(t * 4.2f) * hh * 0.03f
+                val u = hw * 0.155f
+                drawEmoFingerArm(
+                    canvas = canvas,
+                    isLeft = true,
+                    shoulderX = -hw * 0.92f,
+                    shoulderY = shoulderY,
+                    palmCx = -hw * (1.22f * armScale),
+                    palmCy = -hh * 0.08f + pulse,
+                    unit = u,
+                    fingerCount = 2,
+                    tiltDeg = 26f,
+                    alpha = alpha
+                )
+                drawEmoFingerArm(
+                    canvas = canvas,
+                    isLeft = false,
+                    shoulderX = hw * 0.92f,
+                    shoulderY = shoulderY,
+                    palmCx = hw * (1.22f * armScale),
+                    palmCy = -hh * 0.08f + pulse,
+                    unit = u,
+                    fingerCount = 2,
+                    tiltDeg = -26f,
+                    alpha = alpha
+                )
+            }
+
+            HandGesture.STOP_PALM -> {
+                drawEmoRestingArm(canvas, isLeft = true, hw = hw, hh = hh, alpha = alpha)
+                drawEmoFingerArm(
+                    canvas = canvas,
+                    isLeft = false,
+                    shoulderX = hw * 0.92f,
+                    shoulderY = shoulderY,
+                    palmCx = hw * (1.28f * armScale),
+                    palmCy = -hh * 0.14f,
+                    unit = hw * 0.175f,
+                    fingerCount = 5,
+                    tiltDeg = 4f,
+                    alpha = alpha
+                )
+            }
+
+            HandGesture.CELEBRATE_UP -> {
+                val pump = abs(sin(t * 6.5f)) * hh * 0.12f
+                val u = hw * 0.155f
+                drawEmoFingerArm(
+                    canvas = canvas,
+                    isLeft = true,
+                    shoulderX = -hw * 0.92f,
+                    shoulderY = shoulderY,
+                    palmCx = -hw * (1.28f * armScale),
+                    palmCy = -hh * 0.24f - pump,
+                    unit = u,
+                    fingerCount = 5,
+                    tiltDeg = -18f,
+                    alpha = alpha
+                )
+                drawEmoFingerArm(
+                    canvas = canvas,
+                    isLeft = false,
+                    shoulderX = hw * 0.92f,
+                    shoulderY = shoulderY,
+                    palmCx = hw * (1.28f * armScale),
+                    palmCy = -hh * 0.24f - pump,
+                    unit = u,
+                    fingerCount = 5,
+                    tiltDeg = 18f,
+                    alpha = alpha
+                )
+            }
+        }
+    }
+
+    private fun drawEmoRestingArm(
+        canvas: Canvas,
+        isLeft: Boolean,
+        hw: Float,
+        hh: Float,
+        alpha: Int
+    ) {
+        val dir = if (isLeft) -1f else 1f
+        val armStroke = (hw * 0.11f).coerceAtLeast(2.5f)
+        fillPaint.color = Color.argb((alpha * 0.85f).toInt(), 215, 225, 240)
+        canvas.drawCircle(dir * hw * 0.94f, hh * 0.14f, armStroke * 0.52f, fillPaint)
+        strokePaint.strokeWidth = armStroke
+        strokePaint.color = Color.argb(alpha, 238, 242, 248)
+        canvas.drawLine(dir * hw * 0.94f, hh * 0.14f, dir * hw * 1.15f, hh * 0.42f, strokePaint)
+        fillPaint.color = Color.argb(alpha, 255, 255, 255)
+        canvas.drawCircle(dir * hw * 1.16f, hh * 0.45f, hw * 0.085f, fillPaint)
+    }
+
+    private fun drawEmoFingerArm(
+        canvas: Canvas,
+        isLeft: Boolean,
+        shoulderX: Float,
+        shoulderY: Float,
+        palmCx: Float,
+        palmCy: Float,
+        unit: Float,
+        fingerCount: Int,
+        tiltDeg: Float,
+        alpha: Int
+    ) {
+        val armThickness = (unit * 0.56f).coerceAtLeast(2.5f)
+        fillPaint.color = Color.argb((alpha * 0.85f).toInt(), 215, 225, 240)
+        canvas.drawCircle(shoulderX, shoulderY, armThickness * 0.54f, fillPaint)
+        strokePaint.strokeWidth = armThickness * 1.35f
+        strokePaint.color = Color.argb((alpha * 0.22f).toInt(), 255, 255, 255)
+        canvas.drawLine(shoulderX, shoulderY, palmCx, palmCy + unit * 0.45f, strokePaint)
+        strokePaint.strokeWidth = armThickness
+        strokePaint.color = Color.argb(alpha, 238, 242, 248)
+        canvas.drawLine(shoulderX, shoulderY, palmCx, palmCy + unit * 0.45f, strokePaint)
+
+        // Small dark EMO wrist joint ring
+        fillPaint.color = Color.argb(alpha, 20, 24, 34)
+        canvas.drawCircle(palmCx, palmCy + unit * 0.45f, armThickness * 0.42f, fillPaint)
 
         canvas.save()
-        canvas.translate(-eyeOffsetX, eyeOffsetY)
-        canvas.rotate(-13f)
-        tempRect.set(-eyeRx, -eyeRy, eyeRx, eyeRy)
-        canvas.drawOval(tempRect, fillPaint)
+        canvas.translate(palmCx, palmCy)
+        canvas.rotate(tiltDeg)
+
+        val palmHw = unit * 0.88f
+        val palmHh = unit * 0.72f
+        val palmCorner = unit * 0.42f
+
+        // Soft white glow behind EMO hand
+        fillPaint.color = Color.argb((alpha * 0.22f).toInt(), 255, 255, 255)
+        tempRect.set(-palmHw * 1.16f, -palmHh * 1.16f, palmHw * 1.16f, palmHh * 1.16f)
+        canvas.drawRoundRect(tempRect, palmCorner, palmCorner, fillPaint)
+
+        // Articulated upright capsule fingers (clearly countable 1..4 top fingers + optional side thumb)
+        val count = fingerCount.coerceIn(0, 5)
+        val fingerW = unit * 0.30f
+        val fingerTopCount = count.coerceAtMost(4)
+        val fingerGap = unit * 0.42f
+        val totalSpan = (fingerTopCount - 1).coerceAtLeast(0) * fingerGap
+
+        for (i in 0 until fingerTopCount) {
+            val fx = -totalSpan * 0.5f + i * fingerGap
+            val fLen = unit * (if (i == 1 && fingerTopCount >= 2) 1.08f else 0.96f)
+            val fLeft = fx - fingerW * 0.5f
+            val fRight = fx + fingerW * 0.5f
+            val fTop = -palmHh - fLen * 0.74f
+            val fBottom = -palmHh + unit * 0.34f
+            fillPaint.color = Color.argb(alpha, 255, 255, 255)
+            tempRect.set(fLeft, fTop, fRight, fBottom)
+            canvas.drawRoundRect(tempRect, fingerW * 0.5f, fingerW * 0.5f, fillPaint)
+
+            // Crisp dark knuckle divider so adjacent fingers stay visibly distinct
+            strokePaint.strokeWidth = (unit * 0.08f).coerceAtLeast(1f)
+            strokePaint.color = Color.argb(alpha, 18, 22, 30)
+            canvas.drawRoundRect(tempRect, fingerW * 0.5f, fingerW * 0.5f, strokePaint)
+        }
+
+        // 5th finger: outstretched EMO thumb on inner side
+        if (count >= 5) {
+            val thumbDir = if (isLeft) 1f else -1f
+            canvas.save()
+            canvas.translate(thumbDir * palmHw * 0.84f, -palmHh * 0.12f)
+            canvas.rotate(thumbDir * 44f)
+            tempRect.set(-fingerW * 0.52f, -unit * 0.90f, fingerW * 0.52f, unit * 0.24f)
+            fillPaint.color = Color.argb(alpha, 255, 255, 255)
+            canvas.drawRoundRect(tempRect, fingerW * 0.5f, fingerW * 0.5f, fillPaint)
+            strokePaint.strokeWidth = (unit * 0.08f).coerceAtLeast(1f)
+            strokePaint.color = Color.argb(alpha, 18, 22, 30)
+            canvas.drawRoundRect(tempRect, fingerW * 0.5f, fingerW * 0.5f, strokePaint)
+            canvas.restore()
+        }
+
+        // Rounded white EMO palm
+        fillPaint.color = Color.argb(alpha, 255, 255, 255)
+        tempRect.set(-palmHw, -palmHh, palmHw, palmHh)
+        canvas.drawRoundRect(tempRect, palmCorner, palmCorner, fillPaint)
+        strokePaint.strokeWidth = (unit * 0.09f).coerceAtLeast(1.2f)
+        strokePaint.color = Color.argb(alpha, 18, 22, 30)
+        canvas.drawRoundRect(tempRect, palmCorner, palmCorner, strokePaint)
+
         canvas.restore()
+    }
+
+    private fun drawEmoThumbsUpArm(
+        canvas: Canvas,
+        shoulderX: Float,
+        shoulderY: Float,
+        palmCx: Float,
+        palmCy: Float,
+        unit: Float,
+        alpha: Int
+    ) {
+        val armThickness = (unit * 0.56f).coerceAtLeast(2.5f)
+        strokePaint.strokeWidth = armThickness
+        strokePaint.color = Color.argb(alpha, 238, 242, 248)
+        canvas.drawLine(shoulderX, shoulderY, palmCx, palmCy + unit * 0.42f, strokePaint)
 
         canvas.save()
-        canvas.translate(eyeOffsetX, eyeOffsetY)
-        canvas.rotate(13f)
-        tempRect.set(-eyeRx, -eyeRy, eyeRx, eyeRy)
-        canvas.drawOval(tempRect, fillPaint)
-        canvas.restore()
+        canvas.translate(palmCx, palmCy)
+        // Raised thumb
+        val thumbW = unit * 0.40f
+        tempRect.set(-thumbW * 0.5f - unit * 0.18f, -unit * 1.45f, thumbW * 0.5f - unit * 0.18f, -unit * 0.25f)
+        fillPaint.color = Color.argb(alpha, 255, 255, 255)
+        canvas.drawRoundRect(tempRect, thumbW * 0.5f, thumbW * 0.5f, fillPaint)
+        strokePaint.strokeWidth = (unit * 0.08f).coerceAtLeast(1f)
+        strokePaint.color = Color.argb(alpha, 18, 22, 30)
+        canvas.drawRoundRect(tempRect, thumbW * 0.5f, thumbW * 0.5f, strokePaint)
 
+        // Compact white fist
+        val fistHw = unit * 0.80f
+        val fistHh = unit * 0.68f
+        tempRect.set(-fistHw, -fistHh, fistHw, fistHh)
+        fillPaint.color = Color.argb(alpha, 255, 255, 255)
+        canvas.drawRoundRect(tempRect, unit * 0.36f, unit * 0.36f, fillPaint)
+        canvas.drawRoundRect(tempRect, unit * 0.36f, unit * 0.36f, strokePaint)
         canvas.restore()
     }
 

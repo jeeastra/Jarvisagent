@@ -104,6 +104,7 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
 
     var wakeWord by remember(config.wakeWord) { mutableStateOf(config.wakeWord) }
+    var stopWord by remember(config.stopWord) { mutableStateOf(config.stopWord) }
     var userName by remember(config.userName) { mutableStateOf(config.userName) }
     var voiceId by remember(config.elevenLabsVoiceId) { mutableStateOf(config.elevenLabsVoiceId) }
     var elevenKey by remember(secrets.elevenLabsApiKey) { mutableStateOf(secrets.elevenLabsApiKey) }
@@ -243,6 +244,7 @@ fun SettingsScreen(
                 SettingsCard("VOICE & ELEVENLABS") {
                     OutlinedTextField(value = userName, onValueChange = { userName = it }, label = { Text("Your Name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                     OutlinedTextField(value = wakeWord, onValueChange = { wakeWord = it }, label = { Text("Wake Word (Latin for offline Vosk)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    OutlinedTextField(value = stopWord, onValueChange = { stopWord = it }, label = { Text("Stop Word (Sunna band karke sleep mode)") }, modifier = Modifier.fillMaxWidth().testTag("stop_word_input"), singleLine = true)
                     OutlinedTextField(value = elevenKey, onValueChange = { elevenKey = it }, label = { Text("ElevenLabs API Key") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -278,17 +280,21 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = {
                                 val trimmedVoice = voiceId.trim()
+                                val cleanWake = wakeWord.lowercase().trim().ifBlank { "saim" }
+                                val cleanStop = stopWord.lowercase().trim().ifBlank { "stop" }
                                 viewModel.voiceOut.setActiveVoiceIdImmediate(trimmedVoice)
                                 viewModel.updateSecrets { it.copy(elevenLabsApiKey = elevenKey.trim()) }
                                 scope.launch {
                                     viewModel.configStore.updateConfig {
                                         it.copy(
                                             userName = userName.trim().ifBlank { "Boss" },
-                                            wakeWord = wakeWord.trim().ifBlank { "saim" },
+                                            wakeWord = cleanWake,
+                                            stopWord = cleanStop,
                                             elevenLabsVoiceId = trimmedVoice
                                         )
                                     }
-                                    viewModel.voiceIn.setWakeWord(wakeWord.trim().ifBlank { "saim" })
+                                    viewModel.voiceIn.setWakeWord(cleanWake)
+                                    viewModel.voiceIn.setStopWord(cleanStop)
                                 }
                             }
                         ) {

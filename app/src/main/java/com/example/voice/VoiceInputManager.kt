@@ -67,6 +67,7 @@ class VoiceInputManager(
     private var downloadJob: Job? = null
 
     private var wakeWord = "saim"
+    private var stopWord = "stop"
     private var recognitionLanguage = "en-IN"
     private var partialStabilityJob: Job? = null
     private var lastPartialText = ""
@@ -104,6 +105,10 @@ class VoiceInputManager(
 
     fun setWakeWord(word: String) {
         wakeWord = word.lowercase().trim().ifBlank { "saim" }
+    }
+
+    fun setStopWord(word: String) {
+        stopWord = word.lowercase().trim().ifBlank { "stop" }
     }
 
     fun setRecognitionLanguage(styleKey: String) {
@@ -562,13 +567,8 @@ class VoiceInputManager(
         onFinalUtterance(text)
     }
 
-    private fun isExitConversationCommand(rawText: String): Boolean {
-        val clean = rawText.lowercase().trim().trimEnd('.', '!', '?')
-        return clean in setOf(
-            "stop", "bye", "ok bye", "okay bye", "goodbye", "exit", "sleep",
-            "band ho ja", "band karo", "chup ho ja", "bas karo", "ruko", "cancel"
-        )
-    }
+    private fun isExitConversationCommand(rawText: String): Boolean =
+        matchesStopWord(rawText, stopWord)
 
     private fun stopGoogleRecognition() {
         partialStabilityJob?.cancel()
@@ -704,6 +704,52 @@ class VoiceInputManager(
 
     companion object {
         const val MAX_SILENT_LISTEN_RETRIES = 4
+
+        private val STOP_PHRASES = setOf(
+            "stop", "stop listening", "stop saim", "saim stop", "stop jarvis", "jarvis stop",
+            "bye", "ok bye", "okay bye", "goodbye", "exit", "sleep", "go to sleep",
+            "band ho ja", "band ho jao", "band karo", "chup ho ja", "chup ho jao",
+            "chup raho", "bas karo", "bas kar", "ruko", "ruk ja", "ruk jao",
+            "sunna band karo", "sunna band kar", "listen band karo", "mat suno", "ab mat suno",
+            "so ja", "so jao", "please stop",
+            "स्टॉप", "स्टॉप लिसनिंग", "बंद हो जाओ", "बंद हो जा", "बंद करो",
+            "चुप हो जाओ", "चुप हो जा", "चुप रहो", "सो जाओ", "सो जा",
+            "सुनना बंद करो", "सुनना बंद कर", "मत सुनो", "बस करो", "रुक जाओ", "रुक जा", "बाय"
+        )
+
+        fun matchesStopWord(rawText: String, configuredStopWord: String = "stop"): Boolean {
+            val clean = rawText.lowercase()
+                .trim()
+                .trimEnd('.', '!', '?', '।', ',')
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (clean.isBlank()) return false
+
+            val custom = configuredStopWord.lowercase()
+                .trim()
+                .trimEnd('.', '!', '?', '।', ',')
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .ifBlank { "stop" }
+
+            if (clean == custom ||
+                clean == "saim $custom" ||
+                clean == "$custom saim" ||
+                clean == "sam $custom" ||
+                clean == "$custom sam" ||
+                clean == "please $custom" ||
+                clean == "$custom please" ||
+                clean == "$custom listening"
+            ) {
+                return true
+            }
+            if (clean in STOP_PHRASES) return true
+            return STOP_PHRASES.any { phrase ->
+                phrase.length >= 6 && clean.contains(phrase) &&
+                    !clean.contains("music") && !clean.contains("gaana") && !clean.contains("gana") &&
+                    !clean.contains("song") && !clean.contains("timer") && !clean.contains("alarm")
+            }
+        }
 
         private val SAIM_PHONETIC_VARIANTS = setOf(
             "saim", "saaim", "sam", "syam", "sayam", "sime", "psalm", "saam", "seim"

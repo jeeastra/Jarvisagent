@@ -1,10 +1,12 @@
 package com.example.notifications
 
 import android.app.Notification
-import android.app.PendingIntent
 import android.app.RemoteInput
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -81,8 +83,13 @@ class JarvisNotif : NotificationListenerService() {
 
     private fun parseSbn(sbn: StatusBarNotification): TrackedNotification {
         val extras = sbn.notification.extras
-        val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty().trim()
-        val text = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty().trim()
+        val title = (
+            extras?.getCharSequence(Notification.EXTRA_TITLE)
+                ?: extras?.getCharSequence(Notification.EXTRA_TITLE_BIG)
+            )?.toString().orEmpty().trim()
+        val bigText = extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty().trim()
+        val rawText = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty().trim()
+        val text = bigText.ifBlank { rawText }
         val pkg = sbn.packageName
         val appName = try {
             val info = packageManager.getApplicationInfo(pkg, 0)
@@ -134,14 +141,38 @@ class JarvisNotif : NotificationListenerService() {
         private val _notifications = MutableStateFlow<List<TrackedNotification>>(emptyList())
         val notifications: StateFlow<List<TrackedNotification>> = _notifications.asStateFlow()
 
+        fun isEnabledInSettings(context: Context): Boolean {
+            return try {
+                val enabledListeners = Settings.Secure.getString(
+                    context.contentResolver,
+                    "enabled_notification_listeners"
+                ).orEmpty()
+                enabledListeners.contains(context.packageName, ignoreCase = true)
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        fun requestRebindIfEnabled(context: Context) {
+            if (instance != null || !isEnabledInSettings(context)) return
+            runCatching {
+                requestRebind(ComponentName(context, JarvisNotif::class.java))
+            }
+        }
+
         fun buildReadableSummary(): String {
             val list = _notifications.value
             if (list.isEmpty()) return "अभी कोई नई नोटिफिकेशन नहीं है।"
-            val high = list.filter { it.priority == "HIGH" }
-            val noiseCount = list.count { it.priority == "NOISE" }
-            val top = (if (high.isNotEmpty()) high else list).take(3)
-            val lines = top.joinToString("। ") { "${it.appName} से ${it.title}: ${it.text.take(60)}" }
-            return "${high.size} ज़रूरी और ${list.size - high.size} बाकी नोटिफिकेशन्स हैं ($noiseCount प्रमोशनल)। $lines"
+            val meaningful = list.filter { it.title.isNotBlank() || it.text.isNotBlank() }
+                .ifEmpty { list }
+            val high = meaningful.filter { it.priority == "HIGH" }
+            val noiseCount = meaningful.count { it.priority == "NOISE" }
+            val top = (if (high.isNotEmpty()) high else meaningful).take(5)
+            val lines = top.joinToString("। ") { n ->
+                val detail = listOf(n.title, n.text.take(70)).filter { it.isNotBlank() }.joinToString(": ")
+                if (detail.isNotBlank()) "${n.appName} से $detail" else "${n.appName} की notification"
+            }
+            return "${high.size} ज़रूरी और ${(meaningful.size - high.size).coerceAtLeast(0)} बाकी नोटिफिकेशन्स हैं ($noiseCount प्रमोशनल)। $lines"
         }
     }
 }

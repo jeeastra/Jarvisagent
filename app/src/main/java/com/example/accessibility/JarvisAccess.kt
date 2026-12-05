@@ -15,10 +15,12 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.Settings
 import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import com.example.automation.RecordedStep
 import com.example.automation.TaskTrainingManager
 import kotlinx.coroutines.CompletableDeferred
@@ -81,6 +83,11 @@ class JarvisAccess : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         scheduleBackgroundTreeRefresh("")
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        if (instance === this) instance = null
+        return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
@@ -219,12 +226,33 @@ class JarvisAccess : AccessibilityService() {
         }
     }
 
+    private fun resolveBestActiveRoot(): AccessibilityNodeInfo? {
+        val active = try { rootInActiveWindow } catch (_: Exception) { null }
+        val activePkg = active?.packageName?.toString().orEmpty()
+        val preferExternal = isAgentLoopActive && activePkg == packageName
+        if (active != null && !preferExternal) {
+            return active
+        }
+        val winList = try { windows } catch (_: Exception) { null }
+        if (!winList.isNullOrEmpty()) {
+            val externalAppRoot = winList.lastOrNull { win ->
+                win.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                    win.root != null &&
+                    win.root?.packageName?.toString() != packageName
+            }?.root
+            if (externalAppRoot != null) return externalAppRoot
+            val anyRoot = winList.lastOrNull { it.root != null }?.root
+            if (anyRoot != null) return anyRoot
+        }
+        return active
+    }
+
     fun refreshScreenTree(pkgHint: String = ""): LiveScreenState = synchronized(treeLock) {
-        val root = try { rootInActiveWindow } catch (_: Exception) { null }
+        val root = resolveBestActiveRoot()
         val pkg = root?.packageName?.toString()?.takeIf { it.isNotBlank() } ?: pkgHint
         val isHome = isLauncherPackage(pkg)
         val label = when {
-            pkg == packageName -> "Jarvis"
+            pkg == packageName -> "SAIM"
             isHome -> "HOME SCREEN"
             pkg.isNotBlank() -> resolveAppLabel(pkg)
             else -> "Unknown"
@@ -358,7 +386,18 @@ class JarvisAccess : AccessibilityService() {
     }
 
     suspend fun tapNode(index: Int): Boolean {
-        val node = cachedNodes.getOrNull(index)
+        val prevSnap = _liveState.value.nodes.getOrNull(index)
+        var node = cachedNodes.getOrNull(index)
+        if (node != null && !runCatching { node.refresh() }.getOrDefault(false) && prevSnap != null) {
+            val fresh = refreshScreenTree()
+            val relocatedIdx = fresh.nodes.indexOfFirst { n ->
+                (prevSnap.viewId.isNotBlank() && n.viewId == prevSnap.viewId && n.label == prevSnap.label) ||
+                    (prevSnap.label.isNotBlank() && n.label == prevSnap.label && n.clickable == prevSnap.clickable)
+            }
+            if (relocatedIdx >= 0) {
+                node = cachedNodes.getOrNull(relocatedIdx)
+            }
+        }
         if (node != null) {
             try {
                 if (node.refresh()) {
@@ -378,7 +417,7 @@ class JarvisAccess : AccessibilityService() {
             } catch (_: Exception) {
             }
         }
-        val snap = _liveState.value.nodes.getOrNull(index) ?: return false
+        val snap = prevSnap ?: _liveState.value.nodes.getOrNull(index) ?: return false
         return tapNormalized(snap.normX, snap.normY)
     }
 
@@ -414,7 +453,7 @@ class JarvisAccess : AccessibilityService() {
             delay(if (attempt == 1) 150L else 120L)
             val resolved = try {
                 val refreshed = refreshScreenTree()
-                val focused = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                val focused = resolveBestActiveRoot()?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
                 when {
                     focused != null && focused.isEditable -> focused
                     else -> {
@@ -713,6 +752,33 @@ class JarvisAccess : AccessibilityService() {
 
         private val _liveState = MutableStateFlow(LiveScreenState())
         val liveState: StateFlow<LiveScreenState> = _liveState.asStateFlow()
+
+        fun isEnabledInSystemSettings(context: Context): Boolean {
+            return try {
+                val enabled = Settings.Secure.getInt(
+                    context.contentResolver,
+                    Settings.Secure.ACCESSIBILITY_ENABLED,
+                    0
+                ) == 1
+                if (!enabled) return false
+                val services = Settings.Secure.getString(
+                    context.contentResolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                ).orEmpty()
+                services.contains(context.packageName, ignoreCase = true)
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        fun diagnoseUnavailable(context: Context): String {
+            if (instance != null) return ""
+            return if (isEnabledInSystemSettings(context)) {
+                "SAIM Accessibility Settings में ON है, लेकिन Android ने service को अस्थायी रूप से disconnect कर दिया है। Settings -> Accessibility -> SAIM को एक बार OFF करके फिर ON करें।"
+            } else {
+                "SAIM Accessibility अभी चालू नहीं है। पहले Settings में जाकर SAIM Accessibility ऑन करें।"
+            }
+        }
 
         private val KNOWN_APP_PACKAGES = listOf(
             "whatsapp business" to "com.whatsapp.w4b",

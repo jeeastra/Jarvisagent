@@ -39,6 +39,25 @@ enum class EyePose {
     ANGRY_SERIOUS
 }
 
+enum class HandGesture {
+    NONE,
+    NUMBER_COUNT,
+    WAVE,
+    THUMBS_UP,
+    CLAP,
+    HEART,
+    STOP_PALM,
+    CELEBRATE_UP
+}
+
+enum class CreatureMotion {
+    NONE,
+    BOUNCE,
+    DANCE,
+    SPIN,
+    WIGGLE
+}
+
 /**
  * Pure glowing white-shadow monochrome visuals rendered strictly above the eyes.
  */
@@ -182,7 +201,11 @@ data class OrbSnapshot(
     val showOrbInChat: Boolean = true,
     val wakeSequenceId: Long = 1L,
     val activeSpeaker: com.example.voice.SpeakerIdentity = com.example.voice.SpeakerIdentity.OWNER,
-    val lastSpeakerScore: Float = 1f
+    val lastSpeakerScore: Float = 1f,
+    val handGesture: HandGesture = HandGesture.NONE,
+    val handNumber: Int = 0,
+    val creatureMotion: CreatureMotion = CreatureMotion.NONE,
+    val actionExpiresAtMs: Long = 0L
 )
 
 object OrbStateBus {
@@ -219,19 +242,33 @@ object OrbStateBus {
         }
         val shouldReplayIntro = runState == JarvisRunState.WAKE && _state.value.runState != JarvisRunState.WAKE
         val nextWakeSeq = if (shouldReplayIntro) wakeSeqCounter.incrementAndGet() else _state.value.wakeSequenceId
-        _state.update {
-            it.copy(
+        val nowMs = System.currentTimeMillis()
+        _state.update { cur ->
+            val keepAction = runState != JarvisRunState.IDLE && cur.actionExpiresAtMs > nowMs
+            cur.copy(
                 runState = runState,
-                situation = defaultMood,
+                situation = if (keepAction && runState == JarvisRunState.LISTENING) cur.situation else defaultMood,
                 statusDetail = detail,
-                wakeSequenceId = nextWakeSeq
+                wakeSequenceId = nextWakeSeq,
+                handGesture = if (keepAction) cur.handGesture else HandGesture.NONE,
+                handNumber = if (keepAction) cur.handNumber else 0,
+                creatureMotion = if (keepAction) cur.creatureMotion else CreatureMotion.NONE,
+                actionExpiresAtMs = if (keepAction) cur.actionExpiresAtMs else 0L
             )
         }
     }
 
     fun setSpeakingWithMood(detectedMood: SituationMood, detail: String = "Speaking...") {
+        val nowMs = System.currentTimeMillis()
         _state.update { current ->
+            val actionStillActive = current.actionExpiresAtMs > nowMs
             val keptMood = when {
+                actionStillActive && current.situation !in setOf(
+                    SituationMood.SPEAKING,
+                    SituationMood.SLEEPY,
+                    SituationMood.LISTENING,
+                    SituationMood.THINKING
+                ) -> current.situation
                 detectedMood != SituationMood.SPEAKING -> detectedMood
                 current.runState == JarvisRunState.SPEAKING &&
                     current.situation !in setOf(
@@ -245,10 +282,22 @@ object OrbStateBus {
                     ) -> current.situation
                 else -> SituationMood.SPEAKING
             }
+            val inferredHand = when {
+                actionStillActive -> current.handGesture
+                keptMood == SituationMood.THUMBS_UP -> HandGesture.THUMBS_UP
+                keptMood == SituationMood.CLAP -> HandGesture.CLAP
+                keptMood == SituationMood.SALUTE -> HandGesture.WAVE
+                keptMood == SituationMood.LOVE_WARM -> HandGesture.HEART
+                else -> HandGesture.NONE
+            }
             current.copy(
                 runState = JarvisRunState.SPEAKING,
                 situation = keptMood,
-                statusDetail = detail
+                statusDetail = detail,
+                handGesture = inferredHand,
+                handNumber = if (actionStillActive) current.handNumber else 0,
+                creatureMotion = if (actionStillActive) current.creatureMotion else CreatureMotion.NONE,
+                actionExpiresAtMs = if (actionStillActive) current.actionExpiresAtMs else 0L
             )
         }
     }
@@ -256,11 +305,46 @@ object OrbStateBus {
     fun setSituation(mood: SituationMood, detail: String? = null) {
         val shouldReplayIntro = mood == SituationMood.WAKE && _state.value.situation != SituationMood.WAKE
         val nextWakeSeq = if (shouldReplayIntro) wakeSeqCounter.incrementAndGet() else _state.value.wakeSequenceId
+        val nowMs = System.currentTimeMillis()
         _state.update { current ->
+            val actionStillActive = current.actionExpiresAtMs > nowMs
+            val inferredHand = when {
+                actionStillActive -> current.handGesture
+                mood == SituationMood.THUMBS_UP -> HandGesture.THUMBS_UP
+                mood == SituationMood.CLAP -> HandGesture.CLAP
+                mood == SituationMood.SALUTE -> HandGesture.WAVE
+                mood == SituationMood.LOVE_WARM -> HandGesture.HEART
+                else -> HandGesture.NONE
+            }
             current.copy(
                 situation = mood,
                 statusDetail = detail ?: current.statusDetail,
-                wakeSequenceId = nextWakeSeq
+                wakeSequenceId = nextWakeSeq,
+                handGesture = inferredHand,
+                handNumber = if (actionStillActive) current.handNumber else 0,
+                creatureMotion = if (actionStillActive) current.creatureMotion else CreatureMotion.NONE,
+                actionExpiresAtMs = if (actionStillActive) current.actionExpiresAtMs else 0L
+            )
+        }
+    }
+
+    fun triggerCreatureAction(
+        mood: SituationMood? = null,
+        gesture: HandGesture = HandGesture.NONE,
+        number: Int = 0,
+        motion: CreatureMotion = CreatureMotion.NONE,
+        durationMs: Long = 5200L,
+        detail: String? = null
+    ) {
+        val expiry = System.currentTimeMillis() + durationMs.coerceIn(1500L, 12_000L)
+        _state.update { cur ->
+            cur.copy(
+                situation = mood ?: cur.situation,
+                statusDetail = detail ?: cur.statusDetail,
+                handGesture = gesture,
+                handNumber = number.coerceIn(0, 10),
+                creatureMotion = motion,
+                actionExpiresAtMs = expiry
             )
         }
     }
@@ -295,12 +379,16 @@ object OrbStateBus {
         val isIdleSleepMood = snapshot.situation == SituationMood.IDLE_DAY ||
             snapshot.situation == SituationMood.IDLE_NIGHT ||
             snapshot.situation == SituationMood.SLEEPY
+        val activeCreatureAction = snapshot.actionExpiresAtMs > System.currentTimeMillis() &&
+            snapshot.runState != JarvisRunState.IDLE &&
+            snapshot.runState != JarvisRunState.ERROR &&
+            snapshot.runState != JarvisRunState.THINKING
 
         val topVisual = when {
             snapshot.runState == JarvisRunState.IDLE && isIdleSleepMood -> TopActionVisual.SLEEP_ZZZ
             snapshot.runState == JarvisRunState.ERROR -> TopActionVisual.ERROR_ALERT
             snapshot.runState == JarvisRunState.THINKING && snapshot.situation == SituationMood.THINKING -> TopActionVisual.THINKING_QUESTION
-            snapshot.runState == JarvisRunState.LISTENING && snapshot.situation == SituationMood.LISTENING -> TopActionVisual.LISTENING_EQ
+            !activeCreatureAction && snapshot.runState == JarvisRunState.LISTENING && snapshot.situation == SituationMood.LISTENING -> TopActionVisual.LISTENING_EQ
             snapshot.runState == JarvisRunState.TRAINING -> TopActionVisual.TRAINING_REC
             snapshot.runState == JarvisRunState.WAKE -> TopActionVisual.WAKE_HALO
             else -> when (snapshot.situation) {
@@ -348,11 +436,11 @@ object OrbStateBus {
         val eyePose = when {
             snapshot.runState == JarvisRunState.IDLE && isIdleSleepMood -> EyePose.SLEEPING
             snapshot.runState == JarvisRunState.ERROR -> EyePose.HOODED_DROOP
-            snapshot.runState == JarvisRunState.LISTENING -> EyePose.WIDE_RINGS
-            snapshot.runState == JarvisRunState.WAKE -> EyePose.WIDE_RINGS
+            !activeCreatureAction && snapshot.runState == JarvisRunState.LISTENING -> EyePose.WIDE_RINGS
+            !activeCreatureAction && snapshot.runState == JarvisRunState.WAKE -> EyePose.WIDE_RINGS
             snapshot.runState == JarvisRunState.THINKING -> EyePose.THINKING_CURIOUS
             snapshot.runState == JarvisRunState.TRAINING -> EyePose.HALF_LID_FOCUSED
-            snapshot.runState == JarvisRunState.SPEAKING && snapshot.situation == SituationMood.SPEAKING -> EyePose.HALF_MOON_BOUNCE
+            !activeCreatureAction && snapshot.runState == JarvisRunState.SPEAKING && snapshot.situation == SituationMood.SPEAKING -> EyePose.HALF_MOON_BOUNCE
             else -> when (snapshot.situation) {
                 SituationMood.IDLE_DAY, SituationMood.IDLE_NIGHT, SituationMood.SLEEPY -> EyePose.SLEEPING
 
