@@ -188,7 +188,9 @@ class DeviceToolsHelper(private val context: Context) {
 
     fun deleteJarvisFile(fileName: String): Boolean {
         val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), "Jarvis")
-        val target = File(dir, fileName)
+        val safeName = File(fileName).name
+        if (safeName.isBlank()) return false
+        val target = File(dir, safeName)
         return target.exists() && target.delete()
     }
 

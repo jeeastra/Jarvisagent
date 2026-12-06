@@ -112,6 +112,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     val isSpeaking: StateFlow<Boolean> = voiceOut.isSpeaking
     val isListeningActive: StateFlow<Boolean> = voiceIn.isListeningEngineRunning
     val voskProgress: StateFlow<String?> = voiceIn.voskDownloadProgress
+    val voskModelReady: StateFlow<Boolean> = voiceIn.voskModelReady
+    val voskDownloadError: StateFlow<String?> = voiceIn.voskDownloadError
     val isTraining: StateFlow<Boolean> = TaskTrainingManager.isRecording
     val recordedTrainingSteps: StateFlow<List<RecordedStep>> = TaskTrainingManager.recordedSteps
     val phoneHealth: StateFlow<PhoneHealthSnapshot> = monitorManager.health
@@ -228,7 +230,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
         // Pause mic during assistant speech so Saim never hears itself, then immediately resume next turn
         viewModelScope.launch {
+            var hasSeenSpeakingEmission = false
             voiceOut.isSpeaking.collect { speaking ->
+                if (!hasSeenSpeakingEmission) {
+                    hasSeenSpeakingEmission = true
+                    if (!speaking) return@collect
+                }
                 if (speaking) {
                     voiceIn.pauseForSpeech()
                 } else {
@@ -299,8 +306,15 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     runCatching { JarvisService.start(ctx) }
                 }
                 voiceIn.startAlwaysOnWakeWord(cfg.wakeWord)
+            } else if (!voiceIn.isVoskModelInstalled()) {
+                voiceIn.triggerWakeModelDownload(autoStartWakeIfEnabled = false)
             }
         }
+    }
+
+    fun downloadWakeModelNow() {
+        val autoStart = config.value.wakeWordEnabled && !manuallyStoppedWake && hasMicPermission()
+        voiceIn.triggerWakeModelDownload(autoStartWakeIfEnabled = autoStart)
     }
 
     fun toggleAssistantService() {
@@ -1442,18 +1456,52 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun generateYouTubeIdeas(topic: String) {
+        if (topic.isBlank()) {
+            _creatorOutput.value = "Pehle video topic likho, fir Titles/Hooks generate karo."
+            return
+        }
+        viewModelScope.launch {
+            OrbStateBus.setSituation(SituationMood.YOUTUBE, detail = "Generating titles & hooks...")
+            _creatorOutput.value = "Generating YouTube titles, hooks & SEO tags..."
+            youtubeManager.fetchKeywordAndTitleIdeas(topic.trim()).fold(
+                onSuccess = { ideas ->
+                    val cleanIdeas = AiRouter.cleanAiReplyText(ideas).ifBlank { ideas.trim() }
+                    _creatorOutput.value = cleanIdeas
+                    dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = cleanIdeas))
+                    voiceOut.enqueueSentence(cleanIdeas.take(260))
+                },
+                onFailure = { err ->
+                    val msg = "YouTube ideas error: ${err.message}"
+                    _creatorOutput.value = msg
+                    dao.insertChatMessage(ChatMessageEntity(role = "warning", text = msg))
+                }
+            )
+        }
+    }
+
+    fun reportCreatorStatus(message: String) {
+        if (message.isNotBlank()) {
+            _creatorOutput.value = message
+        }
+    }
+
     fun refreshJarvisFiles() {
         _jarvisFiles.value = deviceTools.listJarvisFiles()
     }
 
     fun saveJarvisNoteFile(name: String, content: String) {
-        if (name.isBlank() || content.isBlank()) return
-        deviceTools.saveTextFile(name, content)
+        if (name.isBlank() || content.isBlank()) {
+            _creatorOutput.value = "File name aur note content dono bharo."
+            return
+        }
+        val path = deviceTools.saveTextFile(name, content)
+        _creatorOutput.value = "Saved note file: $path"
         refreshJarvisFiles()
     }
 
     fun deleteJarvisFile(fileNameWithSize: String) {
-        val cleanName = fileNameWithSize.substringBefore(" (").trim()
+        val cleanName = fileNameWithSize.substringBeforeLast(" (").trim()
         deviceTools.deleteJarvisFile(cleanName)
         refreshJarvisFiles()
     }

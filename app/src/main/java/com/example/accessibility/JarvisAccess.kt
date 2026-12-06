@@ -224,7 +224,7 @@ class JarvisAccess : AccessibilityService() {
                 }
             }
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
-                val dir = if (event.scrollDeltaY >= 0) "DOWN" else "UP"
+                val dir = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && event.scrollDeltaY < 0) "UP" else "DOWN"
                 TaskTrainingManager.recordStep(
                     RecordedStep(
                         action = "SCROLL",

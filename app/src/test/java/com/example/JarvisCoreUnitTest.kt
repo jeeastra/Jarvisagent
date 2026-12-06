@@ -450,4 +450,31 @@ class JarvisCoreUnitTest {
         // Updated bundled key in a newer build activates automatically
         assertEquals("gsk_bundled_new", com.example.data.JarvisConfigStore.resolveSecretValue("", sig, "gsk_bundled_new"))
     }
+
+    @Test
+    fun voskModelMirrors_and_directoryDetection_workCorrectly() {
+        assertTrue(com.example.voice.VoiceInputManager.VOSK_MODEL_URLS.size >= 2)
+        assertTrue(com.example.voice.VoiceInputManager.VOSK_MODEL_URLS.all { it.startsWith("https://") })
+
+        val tempRoot = java.nio.file.Files.createTempDirectory("vosk_test_").toFile()
+        try {
+            // Empty dir should return null
+            assertEquals(null, com.example.voice.VoiceInputManager.findValidVoskModelDir(tempRoot))
+
+            // Nested model dir should be found
+            val nested = java.io.File(tempRoot, com.example.voice.VoiceInputManager.VOSK_MODEL_DIR_NAME)
+            java.io.File(nested, "conf").mkdirs()
+            java.io.File(nested, "am").mkdirs()
+            java.io.File(nested, "conf/mfcc.conf").writeText("# ok")
+            // Missing final.mdl -> still invalid
+            assertEquals(null, com.example.voice.VoiceInputManager.findValidVoskModelDir(tempRoot))
+
+            java.io.File(nested, "am/final.mdl").writeText("mdl")
+            val found = com.example.voice.VoiceInputManager.findValidVoskModelDir(tempRoot)
+            assertNotNull(found)
+            assertEquals(nested.canonicalPath, found!!.canonicalPath)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
 }

@@ -56,8 +56,12 @@ class VoiceInputManager(
     private val audioManager: AudioManager? =
         runCatching { context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }.getOrNull()
     private val downloadClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .retryOnConnectionFailure(true)
         .build()
 
     private val pcmRingBuffer = PcmRingBuffer(capacity = 16000 * 2 + 6400)
@@ -111,6 +115,15 @@ class VoiceInputManager(
 
     private val _voskDownloadProgress = MutableStateFlow<String?>(null)
     val voskDownloadProgress: StateFlow<String?> = _voskDownloadProgress.asStateFlow()
+
+    private val _voskModelReady = MutableStateFlow(isVoskModelInstalled())
+    val voskModelReady: StateFlow<Boolean> = _voskModelReady.asStateFlow()
+
+    private val _voskDownloadError = MutableStateFlow<String?>(null)
+    val voskDownloadError: StateFlow<String?> = _voskDownloadError.asStateFlow()
+
+    fun isVoskModelInstalled(): Boolean =
+        isValidVoskModelDir(File(context.filesDir, "vosk/$VOSK_MODEL_DIR_NAME"))
 
     fun setWakeWord(word: String) {
         wakeWord = word.lowercase().trim().ifBlank { "saim" }
@@ -171,20 +184,56 @@ class VoiceInputManager(
         isConversationActive = false
         silentListenAttempts = 0
         val epoch = wakeSessionEpoch.incrementAndGet()
-        val modelDir = File(context.filesDir, "vosk/vosk-model-small-en-us-0.15")
+        val modelDir = File(context.filesDir, "vosk/$VOSK_MODEL_DIR_NAME")
         if (isValidVoskModelDir(modelDir)) {
+            _voskModelReady.value = true
+            _voskDownloadError.value = null
             startVoskWithModel(modelDir, expectedEpoch = epoch)
-        } else {
-            downloadVoskModelAsync(File(context.filesDir, "vosk"), epoch) { loadedDir ->
+        } else if (downloadJob?.isActive != true) {
+            downloadVoskModelAsync(File(context.filesDir, "vosk")) { loadedDir ->
                 if (loadedDir != null &&
                     !isManuallyStopped &&
-                    wakeSessionEpoch.get() == epoch &&
                     _isListeningEngineRunning.value &&
                     !isConversationActive &&
                     !isSuspendedForVoicePrint
                 ) {
-                    startVoskWithModel(loadedDir, expectedEpoch = epoch)
+                    val liveEpoch = wakeSessionEpoch.incrementAndGet()
+                    startVoskWithModel(loadedDir, expectedEpoch = liveEpoch)
                 }
+            }
+        }
+    }
+
+    fun triggerWakeModelDownload(autoStartWakeIfEnabled: Boolean = true) {
+        val baseDir = File(context.filesDir, "vosk")
+        val modelDir = File(baseDir, VOSK_MODEL_DIR_NAME)
+        if (isValidVoskModelDir(modelDir)) {
+            _voskModelReady.value = true
+            _voskDownloadProgress.value = null
+            _voskDownloadError.value = null
+            if (autoStartWakeIfEnabled &&
+                !isManuallyStopped &&
+                _isListeningEngineRunning.value &&
+                !isConversationActive &&
+                !isSuspendedForVoicePrint &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            ) {
+                val epoch = wakeSessionEpoch.incrementAndGet()
+                startVoskWithModel(modelDir, expectedEpoch = epoch)
+            }
+            return
+        }
+        downloadVoskModelAsync(baseDir) { loadedDir ->
+            if (loadedDir != null &&
+                autoStartWakeIfEnabled &&
+                !isManuallyStopped &&
+                _isListeningEngineRunning.value &&
+                !isConversationActive &&
+                !isSuspendedForVoicePrint &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            ) {
+                val liveEpoch = wakeSessionEpoch.incrementAndGet()
+                startVoskWithModel(loadedDir, expectedEpoch = liveEpoch)
             }
         }
     }
@@ -245,8 +294,11 @@ class VoiceInputManager(
             OrbStateBus.setRunState(JarvisRunState.IDLE, if (isManuallyStopped || !_isListeningEngineRunning.value) "Wake word OFF" else "Ready")
             return
         }
+        if (downloadJob?.isActive == true) {
+            return
+        }
         val epoch = wakeSessionEpoch.incrementAndGet()
-        val modelDir = File(context.filesDir, "vosk/vosk-model-small-en-us-0.15")
+        val modelDir = File(context.filesDir, "vosk/$VOSK_MODEL_DIR_NAME")
         if (isValidVoskModelDir(modelDir)) {
             startVoskWithModel(modelDir, initialDelayMs = 240L, expectedEpoch = epoch)
         } else {
@@ -258,7 +310,9 @@ class VoiceInputManager(
         if (isSpeaking || isSuspendedForVoicePrint) return
         if (isConversationActive && speechRecognizer == null && commandStartJob?.isActive != true) {
             resumeAfterSpeech()
-        } else if (!isConversationActive && !isManuallyStopped && _isListeningEngineRunning.value && voskStartJob?.isActive != true) {
+        } else if (!isConversationActive && !isManuallyStopped && _isListeningEngineRunning.value &&
+            voskStartJob?.isActive != true && downloadJob?.isActive != true
+        ) {
             resumeAfterSpeech()
         }
     }
@@ -272,8 +326,9 @@ class VoiceInputManager(
         restoreBeepStreams()
         if (isSuspendedForVoicePrint) return
         if (!isManuallyStopped && _isListeningEngineRunning.value) {
+            if (downloadJob?.isActive == true) return
             val epoch = wakeSessionEpoch.incrementAndGet()
-            val modelDir = File(context.filesDir, "vosk/vosk-model-small-en-us-0.15")
+            val modelDir = File(context.filesDir, "vosk/$VOSK_MODEL_DIR_NAME")
             if (isValidVoskModelDir(modelDir)) {
                 startVoskWithModel(modelDir, initialDelayMs = 240L, expectedEpoch = epoch)
             } else {
@@ -715,53 +770,116 @@ class VoiceInputManager(
         }
     }
 
-    private fun downloadVoskModelAsync(targetBaseDir: File, expectedEpoch: Int, onDone: (File?) -> Unit) {
+    private fun downloadVoskModelAsync(targetBaseDir: File, onDone: (File?) -> Unit) {
         if (downloadJob?.isActive == true) return
         downloadJob = scope.launch(Dispatchers.IO) {
+            val zipFile = File(targetBaseDir, "vosk-en.zip.part")
+            val tempExtractDir = File(targetBaseDir, "vosk-tmp")
             try {
-                if (isManuallyStopped || wakeSessionEpoch.get() != expectedEpoch || !_isListeningEngineRunning.value) {
-                    return@launch
-                }
+                _voskDownloadError.value = null
                 _voskDownloadProgress.value = "Downloading wake model..."
                 OrbStateBus.setRunState(JarvisRunState.IDLE, "Downloading offline wake model...")
                 targetBaseDir.mkdirs()
-                val zipFile = File(targetBaseDir, "vosk-en.zip")
-                val tempExtractDir = File(targetBaseDir, "vosk-tmp")
-                if (tempExtractDir.exists()) tempExtractDir.deleteRecursively()
 
-                val req = Request.Builder()
-                    .url("https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip")
-                    .build()
-                downloadClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        _voskDownloadProgress.value = null
-                        OrbStateBus.setRunState(JarvisRunState.ERROR, "Wake download HTTP ${resp.code}")
-                        onDone(null)
-                        return@launch
-                    }
-                    val body = resp.body ?: return@launch
-                    val total = body.contentLength().coerceAtLeast(1L)
-                    var readTotal = 0L
-                    body.byteStream().use { input ->
-                        FileOutputStream(zipFile).use { output ->
-                            val buf = ByteArray(16 * 1024)
-                            while (true) {
-                                val r = input.read(buf)
-                                if (r <= 0) break
-                                output.write(buf, 0, r)
-                                readTotal += r
-                                val pct = ((readTotal * 100) / total).toInt().coerceIn(0, 100)
-                                _voskDownloadProgress.value = "Wake model $pct%"
-                                OrbStateBus.setRunState(JarvisRunState.IDLE, "Wake model $pct%")
+                var lastError = "Network unreachable"
+                var downloaded = false
+                for ((idx, url) in VOSK_MODEL_URLS.withIndex()) {
+                    if (!isActive) throw kotlinx.coroutines.CancellationException()
+                    try {
+                        if (zipFile.exists()) zipFile.delete()
+                        if (idx > 0) {
+                            _voskDownloadProgress.value = "Trying mirror ${idx + 1}..."
+                            OrbStateBus.setRunState(JarvisRunState.IDLE, "Wake mirror ${idx + 1}...")
+                        }
+                        val req = Request.Builder()
+                            .url(url)
+                            .header("User-Agent", "Mozilla/5.0 (Linux; Android) SAIM/1.0")
+                            .build()
+                        downloadClient.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) {
+                                lastError = "HTTP ${resp.code}"
+                                return@use
+                            }
+                            val body = resp.body
+                            if (body == null) {
+                                lastError = "Empty body"
+                                return@use
+                            }
+                            val total = body.contentLength()
+                            var readTotal = 0L
+                            var lastUiPct = -1
+                            var lastUiMb = -1L
+                            body.byteStream().use { input ->
+                                FileOutputStream(zipFile).use { output ->
+                                    val buf = ByteArray(16 * 1024)
+                                    while (isActive) {
+                                        val r = input.read(buf)
+                                        if (r == -1) break
+                                        if (r == 0) continue
+                                        output.write(buf, 0, r)
+                                        readTotal += r
+                                        if (total > 0L) {
+                                            val pct = ((readTotal * 100L) / total).toInt().coerceIn(0, 100)
+                                            if (pct != lastUiPct) {
+                                                lastUiPct = pct
+                                                _voskDownloadProgress.value = "Wake model $pct%"
+                                                OrbStateBus.setRunState(JarvisRunState.IDLE, "Wake model $pct%")
+                                            }
+                                        } else {
+                                            val mb = readTotal / (1024L * 1024L)
+                                            if (mb != lastUiMb) {
+                                                lastUiMb = mb
+                                                _voskDownloadProgress.value = "Wake model ${mb}MB..."
+                                                OrbStateBus.setRunState(JarvisRunState.IDLE, "Wake model ${mb}MB...")
+                                            }
+                                        }
+                                    }
+                                    output.flush()
+                                }
+                            }
+                            if (!isActive) throw kotlinx.coroutines.CancellationException()
+                            if (total > 0L && readTotal < total) {
+                                lastError = "Interrupted ($readTotal/$total bytes)"
+                            } else if (zipFile.length() < 1_000_000L || !hasZipMagicHeader(zipFile)) {
+                                lastError = "Invalid zip payload"
+                            } else {
+                                downloaded = true
                             }
                         }
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        lastError = e.localizedMessage ?: e.javaClass.simpleName
                     }
+                    if (downloaded) break
                 }
+
+                if (!downloaded) {
+                    runCatching { zipFile.delete() }
+                    _voskDownloadProgress.value = null
+                    _voskDownloadError.value = lastError
+                    OrbStateBus.setRunState(JarvisRunState.ERROR, "Wake download fail: ${lastError.take(36)}")
+                    onDone(null)
+                    return@launch
+                }
+
+                if (tempExtractDir.exists()) tempExtractDir.deleteRecursively()
+                tempExtractDir.mkdirs()
+                val tempCanonical = tempExtractDir.canonicalPath
                 _voskDownloadProgress.value = "Extracting wake model..."
-                ZipInputStream(zipFile.inputStream()).use { zis ->
+                OrbStateBus.setRunState(JarvisRunState.IDLE, "Extracting wake model...")
+
+                ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
                     var entry = zis.nextEntry
                     while (entry != null) {
+                        if (!isActive) throw kotlinx.coroutines.CancellationException()
                         val outFile = File(tempExtractDir, entry.name)
+                        val outCanonical = outFile.canonicalPath
+                        if (!outCanonical.startsWith(tempCanonical + File.separator) && outCanonical != tempCanonical) {
+                            zis.closeEntry()
+                            entry = zis.nextEntry
+                            continue
+                        }
                         if (entry.isDirectory) {
                             outFile.mkdirs()
                         } else {
@@ -774,30 +892,82 @@ class VoiceInputManager(
                 }
                 zipFile.delete()
 
-                val extracted = File(tempExtractDir, "vosk-model-small-en-us-0.15")
-                val finalDir = File(targetBaseDir, "vosk-model-small-en-us-0.15")
-                if (isValidVoskModelDir(extracted)) {
+                val extracted = findValidVoskModelDir(tempExtractDir)
+                val finalDir = File(targetBaseDir, VOSK_MODEL_DIR_NAME)
+                if (extracted != null) {
                     if (finalDir.exists()) finalDir.deleteRecursively()
-                    extracted.renameTo(finalDir)
+                    val moved = extracted.renameTo(finalDir) || runCatching {
+                        extracted.copyRecursively(finalDir, overwrite = true)
+                    }.getOrDefault(false)
                     tempExtractDir.deleteRecursively()
-                    _voskDownloadProgress.value = null
-                    onDone(finalDir)
+                    if (moved && isValidVoskModelDir(finalDir)) {
+                        _voskModelReady.value = true
+                        _voskDownloadError.value = null
+                        _voskDownloadProgress.value = null
+                        onDone(finalDir)
+                    } else {
+                        _voskModelReady.value = false
+                        _voskDownloadProgress.value = null
+                        _voskDownloadError.value = "Model move failed"
+                        OrbStateBus.setRunState(JarvisRunState.ERROR, "Wake model move failed")
+                        onDone(null)
+                    }
                 } else {
                     tempExtractDir.deleteRecursively()
+                    _voskModelReady.value = false
                     _voskDownloadProgress.value = null
+                    _voskDownloadError.value = "Extract incomplete"
                     OrbStateBus.setRunState(JarvisRunState.ERROR, "Wake model extract incomplete")
                     onDone(null)
                 }
-            } catch (e: Exception) {
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                runCatching { zipFile.delete() }
+                runCatching { tempExtractDir.deleteRecursively() }
                 _voskDownloadProgress.value = null
-                OrbStateBus.setRunState(JarvisRunState.ERROR, "Wake download fail: ${e.message}")
+                throw ce
+            } catch (e: Exception) {
+                runCatching { zipFile.delete() }
+                runCatching { tempExtractDir.deleteRecursively() }
+                _voskDownloadProgress.value = null
+                val msg = e.localizedMessage ?: e.javaClass.simpleName
+                _voskDownloadError.value = msg
+                OrbStateBus.setRunState(JarvisRunState.ERROR, "Wake download fail: ${msg.take(36)}")
                 onDone(null)
             }
         }
     }
 
+    private fun hasZipMagicHeader(file: File): Boolean = runCatching {
+        file.inputStream().use { ins ->
+            val hdr = ByteArray(2)
+            ins.read(hdr) == 2 && hdr[0] == 0x50.toByte() && hdr[1] == 0x4B.toByte()
+        }
+    }.getOrDefault(false)
+
     companion object {
+        const val VOSK_MODEL_DIR_NAME = "vosk-model-small-en-us-0.15"
         const val MAX_SILENT_LISTEN_RETRIES = 4
+
+        val VOSK_MODEL_URLS = listOf(
+            "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip",
+            "https://huggingface.co/tech-guy-1991-A/vosk-model-small-en-us-0.15/resolve/main/vosk-model-small-en-us-0.15.zip?download=true",
+            "https://github.com/kercre123/vosk-models/raw/main/vosk-model-small-en-us-0.15.zip"
+        )
+
+        fun findValidVoskModelDir(root: File): File? {
+            if (!root.exists() || !root.isDirectory) return null
+            if (isValidDirStatic(root)) return root
+            val named = File(root, VOSK_MODEL_DIR_NAME)
+            if (isValidDirStatic(named)) return named
+            return root.listFiles()?.firstOrNull { child ->
+                child.isDirectory && isValidDirStatic(child)
+            }
+        }
+
+        private fun isValidDirStatic(dir: File): Boolean =
+            dir.exists() &&
+                File(dir, "conf/mfcc.conf").exists() &&
+                File(dir, "am/final.mdl").exists()
 
         private val STOP_PHRASES = setOf(
             "stop", "stop listening", "stop saim", "saim stop", "stop jarvis", "jarvis stop",

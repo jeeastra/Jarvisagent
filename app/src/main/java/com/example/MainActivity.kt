@@ -380,10 +380,12 @@ fun JarvisRootShell(viewModel: JarvisViewModel) {
                         else -> {
                             val youtubeReport by viewModel.youtubeReport.collectAsStateWithLifecycle()
                             val lastCode by viewModel.lastGeneratedCode.collectAsStateWithLifecycle()
+                            val creatorOutput by viewModel.creatorOutput.collectAsStateWithLifecycle()
                             CreatorAndToolsScreen(
                                 viewModel = viewModel,
                                 config = config,
                                 youtubeReport = youtubeReport,
+                                creatorOutput = creatorOutput,
                                 lastCode = lastCode
                             )
                         }

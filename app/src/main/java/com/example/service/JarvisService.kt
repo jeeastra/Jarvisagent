@@ -319,7 +319,14 @@ class JarvisService : Service() {
         }
 
         fun stop(context: Context) {
-            context.startService(Intent(context, JarvisService::class.java).apply { action = ACTION_STOP })
+            val intent = Intent(context, JarvisService::class.java).apply { action = ACTION_STOP }
+            try {
+                context.startService(intent)
+            } catch (_: Exception) {
+                stopRequestedListener?.invoke()
+                OrbStateBus.setRunState(JarvisRunState.IDLE, "Wake word OFF")
+                runCatching { context.stopService(Intent(context, JarvisService::class.java)) }
+            }
         }
     }
 }

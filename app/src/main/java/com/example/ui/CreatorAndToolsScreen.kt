@@ -8,15 +8,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PlayCircle
@@ -36,7 +34,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,17 +48,16 @@ import com.example.ui.theme.JarvisSuccess
 import com.example.ui.theme.JarvisSurface
 import com.example.ui.theme.JarvisTextMuted
 import com.example.ui.theme.JarvisTextPrimary
-import kotlinx.coroutines.launch
 
 @Composable
 fun CreatorAndToolsScreen(
     viewModel: JarvisViewModel,
     config: JarvisRuntimeConfig,
     youtubeReport: YouTubeAnalyticsReport?,
+    creatorOutput: String,
     lastCode: String,
     modifier: Modifier = Modifier
 ) {
-    val scope = rememberCoroutineScope()
     val saimFiles by viewModel.jarvisFiles.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { viewModel.refreshJarvisFiles() }
 
@@ -109,6 +105,21 @@ fun CreatorAndToolsScreen(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (creatorOutput.isNotBlank()) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = JarvisSurface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("CREATOR STATUS & OUTPUT", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                        Text(creatorOutput, style = MaterialTheme.typography.bodySmall, color = JarvisTextPrimary)
+                    }
+                }
+            }
+        }
+
         // 1. YouTube & Meta Creator Command
         item {
             Card(
@@ -183,14 +194,7 @@ fun CreatorAndToolsScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedButton(
-                        onClick = {
-                            if (ytTopic.isNotBlank()) {
-                                scope.launch {
-                                    viewModel.youtubeManager.fetchKeywordAndTitleIdeas(ytTopic)
-                                        .onSuccess { ideas -> viewModel.handleUserInput("Video edit coaching: $ideas") }
-                                }
-                            }
-                        },
+                        onClick = { viewModel.generateYouTubeIdeas(ytTopic) },
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("GET TITLES, HOOKS & TAGS")
@@ -211,6 +215,8 @@ fun CreatorAndToolsScreen(
                         OutlinedButton(onClick = {
                             if (ytThumbVideoId.isNotBlank()) {
                                 thumbPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            } else {
+                                viewModel.reportCreatorStatus("Pehle YouTube Video ID enter karo, phir thumbnail image choose karo.")
                             }
                         }) {
                             Text("SET THUMB")
@@ -238,7 +244,11 @@ fun CreatorAndToolsScreen(
                     Slider(value = thumbScale, onValueChange = { thumbScale = it }, valueRange = 0.7f..1.5f)
                     Button(
                         onClick = {
-                            if (thumbTitle.isNotBlank()) viewModel.generateThumbnail(thumbTitle, thumbSub, thumbScale)
+                            if (thumbTitle.isNotBlank()) {
+                                viewModel.generateThumbnail(thumbTitle, thumbSub, thumbScale)
+                            } else {
+                                viewModel.reportCreatorStatus("Pehle Thumbnail Headline enter karo.")
+                            }
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -264,21 +274,51 @@ fun CreatorAndToolsScreen(
                     OutlinedTextField(value = fileContentInput, onValueChange = { fileContentInput = it }, label = { Text("File Note Content") }, modifier = Modifier.fillMaxWidth())
                     OutlinedButton(
                         onClick = {
+                            val canClear = fileNameInput.isNotBlank() && fileContentInput.isNotBlank()
                             viewModel.saveJarvisNoteFile(fileNameInput, fileContentInput)
-                            fileNameInput = ""
-                            fileContentInput = ""
+                            if (canClear) {
+                                fileNameInput = ""
+                                fileContentInput = ""
+                            }
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("SAVE TO DOCUMENTS/SAIM")
+                        Text("SAVE TO DOCUMENTS/JARVIS")
                     }
                     saimFiles.take(5).forEach { fileLabel ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text(fileLabel, style = MaterialTheme.typography.bodySmall, color = JarvisTextPrimary)
+                            Text(
+                                fileLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = JarvisTextPrimary,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            )
                             OutlinedButton(onClick = { viewModel.deleteJarvisFile(fileLabel) }) {
                                 Text("DEL", style = MaterialTheme.typography.labelSmall)
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        if (lastCode.isNotBlank()) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = JarvisSurface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Default.Code, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text("LAST GENERATED CODE", style = MaterialTheme.typography.titleMedium, color = JarvisTextPrimary)
+                        }
+                        Text(
+                            text = lastCode.take(1500),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = JarvisTextPrimary
+                        )
                     }
                 }
             }

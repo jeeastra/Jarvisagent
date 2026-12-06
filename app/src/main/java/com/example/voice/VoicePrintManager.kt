@@ -1,6 +1,7 @@
 package com.example.voice
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioFormat
@@ -297,6 +298,7 @@ class VoicePrintManager(private val context: Context) {
     /**
      * Records a crisp 16kHz PCM sample from the microphone for voiceprint enrollment or live testing.
      */
+    @SuppressLint("MissingPermission")
     suspend fun recordVoiceSample(
         durationMs: Long = 2400L,
         onLevel: (Float) -> Unit = {}
@@ -311,13 +313,17 @@ class VoicePrintManager(private val context: Context) {
         val out = ShortArray(totalTarget)
         val temp = ShortArray(minBuf / 2)
 
-        val recorder = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            VoicePrintEngine.SAMPLE_RATE,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            minBuf * 2
-        )
+        val recorder = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                VoicePrintEngine.SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minBuf * 2
+            )
+        } catch (_: SecurityException) {
+            return@withContext ShortArray(0)
+        }
         if (recorder.state != AudioRecord.STATE_INITIALIZED) {
             runCatching { recorder.release() }
             return@withContext ShortArray(0)
@@ -341,6 +347,8 @@ class VoicePrintManager(private val context: Context) {
                     break
                 }
             }
+        } catch (_: SecurityException) {
+            written = 0
         } finally {
             runCatching { recorder.stop() }
             runCatching { recorder.release() }

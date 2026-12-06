@@ -366,6 +366,33 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = if (statusOk) JarvisSuccess else JarvisWarning
                     )
+
+                    val wakeModelReady by viewModel.voskModelReady.collectAsStateWithLifecycle()
+                    val wakeProgress by viewModel.voskProgress.collectAsStateWithLifecycle()
+                    val wakeError by viewModel.voskDownloadError.collectAsStateWithLifecycle()
+                    val wakeModelText = when {
+                        wakeProgress != null -> "Wake Model: $wakeProgress"
+                        wakeModelReady -> "Wake Model: Ready (Offline Vosk)"
+                        !wakeError.isNullOrBlank() -> "Wake Model Error: $wakeError"
+                        else -> "Wake Model: Download required"
+                    }
+                    Text(
+                        text = wakeModelText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when {
+                            wakeModelReady -> JarvisSuccess
+                            !wakeError.isNullOrBlank() -> JarvisDanger
+                            else -> JarvisWarning
+                        }
+                    )
+                    if (!wakeModelReady && wakeProgress == null) {
+                        OutlinedButton(
+                            onClick = { viewModel.downloadWakeModelNow() },
+                            modifier = Modifier.fillMaxWidth().testTag("download_wake_model_button")
+                        ) {
+                            Text(if (wakeError.isNullOrBlank()) "DOWNLOAD WAKE MODEL" else "RETRY WAKE MODEL DOWNLOAD")
+                        }
+                    }
                 }
             }
 
@@ -704,7 +731,7 @@ fun SettingsScreen(
                         Spacer(Modifier.width(8.dp))
                         IconButton(
                             onClick = { permRefreshTick++ },
-                            modifier = Modifier.size(44.dp).testTag("refresh_permissions_button")
+                            modifier = Modifier.size(48.dp).testTag("refresh_permissions_button")
                         ) {
                             Icon(Icons.Default.Refresh, contentDescription = "Refresh permissions", tint = MaterialTheme.colorScheme.primary)
                         }
@@ -807,8 +834,16 @@ fun SettingsScreen(
                     }
                     memoryFacts.take(6).forEach { fact ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("${fact.key}: ${fact.value}", style = MaterialTheme.typography.bodySmall, color = JarvisTextPrimary)
-                            IconButton(onClick = { viewModel.deleteMemoryFact(fact.id) }) {
+                            Text(
+                                "${fact.key}: ${fact.value}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = JarvisTextPrimary,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            )
+                            IconButton(
+                                onClick = { viewModel.deleteMemoryFact(fact.id) },
+                                modifier = Modifier.size(48.dp)
+                            ) {
                                 Icon(Icons.Default.Delete, contentDescription = "Forget", tint = JarvisDanger)
                             }
                         }
