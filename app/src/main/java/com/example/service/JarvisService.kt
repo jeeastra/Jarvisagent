@@ -38,6 +38,7 @@ import kotlinx.coroutines.launch
 class JarvisService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var configStore: JarvisConfigStore
     private lateinit var overlayManager: FloatingOrbOverlayManager
     private lateinit var monitorManager: PhoneMonitorManager
     private var tickJob: Job? = null
@@ -53,7 +54,7 @@ class JarvisService : Service() {
         val notif = buildNotification("SAIM active — ready")
         startForegroundSafe(notif)
 
-        val configStore = JarvisConfigStore(this)
+        configStore = JarvisConfigStore(this)
         val dao = AppDatabase.getInstance(this).jarvisDao()
         overlayManager = FloatingOrbOverlayManager(this)
         overlayManager.startObserving()
@@ -68,8 +69,9 @@ class JarvisService : Service() {
                 if (shouldSpeakType) {
                     serviceScope.launch(Dispatchers.IO) {
                         val cfg = runCatching { configStore.getConfig() }.getOrNull()
+                        if (cfg == null || !cfg.speakNotifications) return@launch
                         val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
-                        val quietNow = cfg != null && if (cfg.quietStartHour <= cfg.quietEndHour) {
+                        val quietNow = if (cfg.quietStartHour <= cfg.quietEndHour) {
                             hour in cfg.quietStartHour until cfg.quietEndHour
                         } else {
                             hour >= cfg.quietStartHour || hour < cfg.quietEndHour
@@ -160,7 +162,9 @@ class JarvisService : Service() {
                         serviceScope.launch {
                             delay(3500L)
                             if (OrbStateBus.state.value.runState == JarvisRunState.IDLE) {
-                                OrbStateBus.setRunState(JarvisRunState.IDLE, "Standby — bolo wake word")
+                                val cfg = runCatching { configStore.getConfig() }.getOrNull()
+                                val idleDetail = if (cfg?.wakeWordEnabled == false) "Wake word OFF" else "Standby — bolo wake word"
+                                OrbStateBus.setRunState(JarvisRunState.IDLE, idleDetail)
                             }
                         }
                     }
@@ -222,7 +226,8 @@ class JarvisService : Service() {
                 startForegroundSafe(buildNotification("SAIM active — ready"))
             }
             ACTION_STOP -> {
-                OrbStateBus.setRunState(JarvisRunState.IDLE, "Stopped")
+                stopRequestedListener?.invoke()
+                OrbStateBus.setRunState(JarvisRunState.IDLE, "Wake word OFF")
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -302,6 +307,7 @@ class JarvisService : Service() {
 
         var alertListener: ((String) -> Unit)? = null
         var wakeRequestedListener: (() -> Unit)? = null
+        var stopRequestedListener: (() -> Unit)? = null
 
         fun start(context: Context) {
             val i = Intent(context, JarvisService::class.java).apply { action = ACTION_START }

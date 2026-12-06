@@ -332,9 +332,17 @@ Strict Output Rules:
             isGuestSpeaker = isGuestSpeaker,
             learnedRules = if (isGuestSpeaker) emptyList() else learnedRules
         )
+        val activeRules = if (isGuestSpeaker) emptyList() else learnedRules
         val userPayload = buildString {
             if (dynamicContext.isNotBlank()) appendLine("Context: $dynamicContext")
             if (historyText.isNotBlank()) appendLine("Recent conversation:\n$historyText")
+            if (activeRules.isNotEmpty()) {
+                appendLine("[MANDATORY USER-TAUGHT RULES — OBEY STRICTLY OVER ANY DEFAULT FORMAT OR LENGTH:")
+                activeRules.take(10).forEachIndexed { idx, r ->
+                    appendLine("${idx + 1}) $r")
+                }
+                appendLine("]")
+            }
             append(if (isGuestSpeaker) "Guest said: $userMessage" else "User said: $userMessage")
         }
         val fullPrompt = "$effectivePersona\n\n$userPayload"
@@ -563,6 +571,63 @@ Strict Output Rules:
     }
 
     /**
+     * General lightweight text-generation pipeline (never forces JSON UI-agent system prompts).
+     */
+    suspend fun generateTextUtility(
+        systemPrompt: String,
+        userPrompt: String,
+        temperature: Double = 0.2
+    ): String {
+        val secrets = configStore.getSecrets()
+        val combinedPrompt = "$systemPrompt\n\n$userPrompt"
+        if (firebasePermanentError == null && !isCircuitOpen("firebase")) {
+            try {
+                val res = runWithFallback(agentPrimary, agentFallback) { model ->
+                    model.generateContent(combinedPrompt).text.orEmpty()
+                }
+                if (res.isNotBlank()) return res
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val low = e.message.orEmpty().lowercase()
+                if ("not initialized" in low || "app check" in low || "403" in low) {
+                    firebasePermanentError = e.localizedMessage
+                }
+                tripCircuit("firebase")
+            }
+        }
+        if (secrets.geminiApiKey.isNotBlank()) {
+            val (res, _) = callGeminiDirectApi(secrets.geminiApiKey, systemPrompt, userPrompt, temperature = temperature)
+            if (!res.isNullOrBlank()) return res
+        }
+        if (secrets.groqApiKey.isNotBlank() && !isCircuitOpen("groq")) {
+            val res = callOpenAiCompatible(
+                url = "https://api.groq.com/openai/v1/chat/completions",
+                apiKey = secrets.groqApiKey,
+                model = "llama-3.3-70b-versatile",
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                temperature = temperature
+            )
+            if (!res.isNullOrBlank()) return res
+            tripCircuit("groq")
+        }
+        if (secrets.openRouterApiKey.isNotBlank() && !isCircuitOpen("openrouter")) {
+            val res = callOpenAiCompatible(
+                url = "https://openrouter.ai/api/v1/chat/completions",
+                apiKey = secrets.openRouterApiKey,
+                model = "meta-llama/llama-3.3-70b-instruct:free",
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                temperature = temperature
+            )
+            if (!res.isNullOrBlank()) return res
+            tripCircuit("openrouter")
+        }
+        return ""
+    }
+
+    /**
      * Rewrites/filters any tool or fast-path output strictly according to user-taught rules
      * (without hardcoding any domain-specific logic). Falls back cleanly to rawToolOutput if offline.
      */
@@ -576,8 +641,14 @@ Strict Output Rules:
         val cfg = runCatching { configStore.getConfig() }.getOrDefault(JarvisRuntimeConfig())
         val preset = SpeakingStylePreset.fromKey(cfg.speakingLanguageStyle)
         val rulesBlock = learnedRules.take(12).mapIndexed { i, r -> "${i + 1}. $r" }.joinToString("\n")
+        val sysPrompt = """
+            You are SAIM's strict Output & Preference Adapter.
+            Your ONLY job is to filter, extract, reshape, or shorten raw verified output so it obeys every relevant rule in USER-TAUGHT STANDING RULES with 100% precision.
+            If a rule forbids specific details/fields or asks to only report certain fields, DELETE the forbidden details completely and output ONLY what the rule permits.
+            NEVER invent facts not present in the raw output.
+            Reply ONLY with the clean spoken text (NO markdown, NO brackets, NO arrows, NO JSON, NO emojis).
+        """.trimIndent()
         val prompt = buildString {
-            appendLine("You are SAIM's strict Output & Preference Adapter.")
             appendLine("Active speaking style (${preset.label}): ${preset.instruction}")
             if (cfg.customSpeakingPrompt.isNotBlank()) {
                 appendLine("Custom style: ${cfg.customSpeakingPrompt}")
@@ -586,21 +657,16 @@ Strict Output Rules:
             appendLine("USER-TAUGHT STANDING RULES (ordered newest-first; #1 overrides older conflicting rules):")
             appendLine(rulesBlock)
             appendLine()
-            appendLine("User query: \"$userQuery\"")
+            appendLine("User request context: \"$userQuery\"")
             appendLine("Raw verified tool output / data: \"$rawToolOutput\"")
             if (isErrorOrPermissionWarning) {
                 appendLine("NOTE: This raw output is a permission/diagnostic warning. Preserve the actionable warning clearly; only adjust phrasing/length/tone if global style rules ask for it.")
             }
             appendLine()
-            appendLine("INSTRUCTIONS:")
-            appendLine("1. Check which of the USER-TAUGHT STANDING RULES apply to this query, data type, or general response style.")
-            appendLine("2. If any rule tells you to include only specific fields, exclude certain details, shorten/summarize, or change phrasing/tone, REWRITE the output strictly obeying those rules using ONLY facts present in 'Raw verified tool output'.")
-            appendLine("3. NEVER invent facts, numbers, senders, or apps not present in the raw output.")
-            appendLine("4. Use respectful Hinglish/Hindi Devanagari (or active style) and clean spoken words only — NO markdown, NO brackets, NO arrows, NO emojis.")
-            appendLine("5. Output ONLY the final spoken response text.")
+            appendLine("Produce the final spoken text strictly obeying any matching user-taught rule above:")
         }
 
-        val adapted = runCatching { generateAgentStep(prompt) }.getOrNull().orEmpty()
+        val adapted = runCatching { generateTextUtility(sysPrompt, prompt, temperature = 0.15) }.getOrNull().orEmpty()
         val cleaned = cleanAiReplyText(adapted)
         return cleaned.ifBlank { rawToolOutput }
     }
@@ -619,6 +685,7 @@ Strict Output Rules:
         ).any { lower.contains(it) }
         if (!hasCue || userMessage.length < 10) return null
 
+        val sysPrompt = "You are a strict classifier. Reply STRICTLY JSON ONLY with no markdown."
         val prompt = """
             Analyze if this user message teaches SAIM a standing output/behavior preference rule OR shares a durable personal user fact.
             Message: "$userMessage"
@@ -630,7 +697,7 @@ Strict Output Rules:
             - Set category="personal" for personal user info (name, job, likes, city).
         """.trimIndent()
 
-        val raw = runCatching { generateAgentStep(prompt) }.getOrNull().orEmpty()
+        val raw = runCatching { generateTextUtility(sysPrompt, prompt, temperature = 0.1) }.getOrNull().orEmpty()
         val json = extractFirstJson(raw) ?: return null
         if (!json.optBoolean("save", false)) return null
         val cat = json.optString("category", "output_rule").trim()
@@ -795,7 +862,7 @@ Strict Output Rules:
                     }))
                     put("generationConfig", JSONObject().apply {
                         put("temperature", temperature)
-                        put("maxOutputTokens", 160)
+                        put("maxOutputTokens", 640)
                     })
                 }
                 val req = Request.Builder()

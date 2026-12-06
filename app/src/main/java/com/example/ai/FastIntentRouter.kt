@@ -52,6 +52,7 @@ sealed interface FastIntentResult {
     data class TeachLearnedRule(val ruleText: String) : FastIntentResult
     data object ListLearnedRules : FastIntentResult
     data class ClearLearnedRules(val query: String = "") : FastIntentResult
+    data class SetWakeListening(val enabled: Boolean) : FastIntentResult
     data class SetLimitsVoice(
         val dailyLimitMin: Int? = null,
         val instaLimitMin: Int? = null,
@@ -93,6 +94,9 @@ class FastIntentRouter(
 
         // 2b. Voice Language / Speaking Style presets
         parseSpeakingStyleVoiceCommand(text)?.let { return it }
+
+        // 2b1. Wake word ON/OFF toggle command ("wake band karo", "wake word off", "wake on")
+        parseWakeListeningToggle(text)?.let { return it }
 
         // 2b2. General User-Taught Output & Behavior Rules (MUST run before notifications/calendar/todos/phone control!)
         parseLearnedRuleCommand(text)?.let { return it }
@@ -1000,7 +1004,8 @@ class FastIntentRouter(
                 "mat bolo", "mat bolna", "mat bola karo", "mat padho", "mat padhna", "mat padha karo",
                 "mat sunao", "mat sunana", "mat batana", "mat batao", "batana band", "bolna band",
                 "puri nahi", "poori nahi", "pura mat", "poora mat", "puri mat", "poori mat",
-                "pura nahi", "poora nahi", "detail mat", "lamba mat", "jyada mat bol", "zyada mat bol",
+                "pura nahi", "poora nahi", "detail mat", "details mat", "lamba mat", "jyada mat bol", "zyada mat bol",
+                "aise mat bol", "ise mat bol", "is tarah mat bol",
                 "don't say", "do not say", "don't read", "do not read", "never say", "stop saying",
                 "नहीं बोलनी", "नहीं बोलना", "नहीं पढ़ना", "मत बोलो", "मत बोलना", "मत बोला करो",
                 "मत पढ़ो", "मत पढ़ना", "मत सुनाओ", "मत बताओ", "पूरी नहीं", "पूरा मत"
@@ -1023,7 +1028,7 @@ class FastIntentRouter(
             val hasHabitualEnding = lower.containsAny(
                 "bola karo", "bataya karo", "diya karo", "padha karo", "rakha karo",
                 "poochha karo", "poocha karo", "pucha karo", "jawab chhota", "jawab short",
-                "short me jawab", "ek line me jawab", "one line reply", "point wise",
+                "short me jawab", "short me bolo", "chhote me bolo", "ek line me bolo", "ek line me jawab", "one line reply", "point wise",
                 "बोला करो", "बताया करो", "दिया करो", "पढ़ा करो", "रखा करो"
             )
 
@@ -1059,6 +1064,29 @@ class FastIntentRouter(
                 .ifBlank { text }
 
             return FastIntentResult.TeachLearnedRule(cleanRule)
+        }
+
+        fun parseWakeListeningToggle(rawText: String): FastIntentResult.SetWakeListening? {
+            val clean = rawText.trim().lowercase().trimEnd('.', '!', '?', '।')
+            if (clean.isBlank()) return null
+            val offPhrases = setOf(
+                "wake off", "wake band", "wake band karo", "wake band kar do",
+                "wake word off", "wake word band", "wake word band karo", "wake word band kar do",
+                "wake word stop", "stop wake", "stop wake word", "always on wake off",
+                "वेक ऑफ", "वेक बंद", "वेक बंद करो", "वेक वर्ड बंद करो", "वेक वर्ड ऑफ"
+            )
+            val onPhrases = setOf(
+                "wake on", "wake chalu", "wake chalu karo", "wake start",
+                "wake word on", "wake word chalu", "wake word chalu karo", "start wake", "start wake word",
+                "वेक ऑन", "वेक चालू करो", "वेक वर्ड ऑन", "वेक वर्ड चालू करो"
+            )
+            if (clean in offPhrases || offPhrases.any { clean.contains(it) }) {
+                return FastIntentResult.SetWakeListening(enabled = false)
+            }
+            if (clean in onPhrases || onPhrases.any { clean.contains(it) }) {
+                return FastIntentResult.SetWakeListening(enabled = true)
+            }
+            return null
         }
 
         fun parseLimitsVoiceCommand(rawText: String): FastIntentResult.SetLimitsVoice? {

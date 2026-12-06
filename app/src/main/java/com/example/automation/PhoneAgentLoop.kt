@@ -51,7 +51,11 @@ class PhoneAgentLoop(
             for (step in 1..maxSteps) {
                 val screen = access.refreshScreenTree()
                 if (screen.appLabel.isNotBlank()) lastScreenLabel = screen.appLabel
-                val visionHint = if (screen.nodes.isEmpty()) {
+                val inSelfApp = screen.packageName == access.packageName
+                val sparseInteractiveTree = !screen.isHomeScreen &&
+                    !inSelfApp &&
+                    screen.nodes.count { it.clickable || it.editable } <= 3
+                val visionHint = if (screen.nodes.isEmpty() || sparseInteractiveTree) {
                     OrbStateBus.setSituation(SituationMood.VISION, detail = "Vision reading screen...")
                     val bmp = access.captureScreenBitmap()
                     if (bmp != null) {
@@ -64,7 +68,6 @@ class PhoneAgentLoop(
                     } else ""
                 } else ""
 
-                val inSelfApp = screen.packageName == access.packageName
                 val prompt = buildString {
                     appendLine("You are SAIM Phone Control Agent. Execute ONE next UI step as strict JSON.")
                     appendLine("Goal: $goal")
@@ -82,7 +85,7 @@ class PhoneAgentLoop(
                     if (history.isNotEmpty()) {
                         appendLine("Previous steps & REAL outcomes:\n${history.takeLast(6).joinToString("\n")}")
                     }
-                    appendLine("Screen elements (id | label [typed=...] | flags(c=click,e=edit,s=scroll,f=focused) | x,y | viewId):")
+                    appendLine("Screen elements (id | label [typed=...] | flags(c=click,e=edit,s=scroll,f=focused,chk=ON/OFF,sel,dis) | x,y | viewId):")
                     appendLine(screen.toPromptTree())
                     if (visionHint.isNotBlank()) {
                         appendLine("Vision fallback analysis: $visionHint")
@@ -91,10 +94,11 @@ class PhoneAgentLoop(
                     appendLine("STRICT RULES:")
                     appendLine("1. NEVER return action='done' unless you actually observed the goal completed on screen.")
                     appendLine("2. NEVER pretend an action succeeded if previous step shows FAILED or no screen change.")
-                    appendLine("3. Typing rule: for in-app live search bars (WhatsApp, Instagram, Telegram, Contacts, Settings), use submit=false because results filter live as you type; use submit=true only for web browsers or YouTube search. Look at 'f' (focused) and '[typed=...]' — if the query is ALREADY typed inside the box, do NOT type it again or close search; tap the matching result row!")
-                    appendLine("4. ANTI-LOOP / CONTINUITY RULE: NEVER press 'back', tap Clear/Close, or call 'open_app' if the target app, search bar, or target chat is ALREADY open on screen. Always move forward from the current screen.")
-                    appendLine("5. If typing inside a chat (WhatsApp/Telegram/Instagram), check the screen after typing and tap the Send button (Enter key adds newline).")
-                    appendLine("6. If the goal is impossible or blocked after trying, return action='fail' with an honest Hinglish reason in 'say'.")
+                    appendLine("3. Check 'chk=ON'/'chk=OFF' BEFORE toggling any Switch/CheckBox! If it is already in the desired state (e.g. already chk=ON when user asked ON), do NOT toggle it again.")
+                    appendLine("4. Typing rule: for in-app live search bars (WhatsApp, Instagram, Telegram, Contacts, Settings), use submit=false because results filter live as you type; use submit=true only for web browsers or YouTube search. Look at 'f' (focused) and '[typed=...]' — if the query is ALREADY typed inside the box, do NOT type it again or close search; tap the matching result row!")
+                    appendLine("5. ANTI-LOOP / CONTINUITY RULE: NEVER press 'back', tap Clear/Close, or call 'open_app' if the target app, search bar, or target chat is ALREADY open on screen. Always move forward from the current screen.")
+                    appendLine("6. If typing inside a chat (WhatsApp/Telegram/Instagram), check the screen after typing and tap the Send button (Enter key adds newline).")
+                    appendLine("7. If the goal is impossible or blocked after trying, return action='fail' with an honest Hinglish reason in 'say'.")
                     appendLine("""Reply JSON ONLY: {"action":"tap|type|scroll|open_app|back|home|recents|notifications|quick_settings|wait|done|fail|confirm","id":0,"text":"","nx":0.5,"ny":0.5,"dir":"DOWN","submit":false,"say":"short honest Hinglish update"}""")
                 }
 
@@ -176,14 +180,21 @@ class PhoneAgentLoop(
                     "tap" -> {
                         OrbStateBus.setSituation(SituationMood.TAP)
                         if (!quietSteps && say.isNotBlank()) onStepNote(say)
-                        val ok = if (id >= 0) access.tapNode(id) else access.tapNormalized(nx, ny)
-                        val after = access.waitForSettle(1200L, beforeHash = screen.screenHash)
-                        val changed = after.screenHash != screen.screenHash
+                        var ok = if (id >= 0) access.tapNode(id) else access.tapNormalized(nx, ny)
+                        var after = access.waitForSettle(950L, beforeHash = screen.screenHash)
+                        var changed = after.screenHash != screen.screenHash
+                        // Many Compose/custom/WebView buttons report ACTION_CLICK=true without firing; retry with physical gesture tap
+                        if (id >= 0 && !changed && targetNode != null) {
+                            val gestureOk = access.tapNormalized(targetNode.normX, targetNode.normY)
+                            after = access.waitForSettle(950L, beforeHash = screen.screenHash)
+                            changed = after.screenHash != screen.screenHash
+                            if (changed || gestureOk) ok = gestureOk || ok
+                        }
                         stepRecords.add(AgentStepRecord(action, targetKey, screen.screenHash, after.screenHash, ok))
                         val desc = targetLabel.ifBlank { "id=$id" }
                         if (ok) {
                             succeededActionCount++
-                            val changeNote = if (changed) "screen changed" else "screen unchanged — check if focused or tap specific child"
+                            val changeNote = if (changed) "screen changed" else "screen unchanged — tap a specific child row or use (nx,ny)"
                             history.add("step $step: tap($desc) -> OK ($changeNote, app=${after.appLabel})")
                         } else {
                             history.add("step $step: tap($desc) -> FAILED (tap did not succeed, try another element)")
@@ -201,8 +212,8 @@ class PhoneAgentLoop(
                         } else {
                             access.typeByHint("", "", text, nx, ny, submit = submit)
                         }
-                        delay(380L)
-                        val afterType = access.refreshScreenTree()
+                        delay(450L)
+                        val afterType = access.waitForSettle(1050L, beforeHash = screen.screenHash)
                         stepRecords.add(AgentStepRecord(action, targetKey, screen.screenHash, afterType.screenHash, ok))
                         if (ok) {
                             succeededActionCount++
@@ -346,7 +357,8 @@ class PhoneAgentLoop(
                 val c = history[history.size - 1]
                 if (a.targetKey == c.targetKey &&
                     b.targetKey == candidateTargetKey &&
-                    a.targetKey != b.targetKey
+                    a.targetKey != b.targetKey &&
+                    a.hashBefore == c.hashBefore
                 ) {
                     return "Action और screen बार-बार वापस एक ही cycle ($candidateTargetKey) में घूम रहे थे, इसलिए मैंने सुरक्षा के लिए रोक दिया।"
                 }

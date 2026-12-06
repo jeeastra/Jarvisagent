@@ -44,7 +44,11 @@ data class ScreenNodeSnapshot(
     val normX: Float,
     val normY: Float,
     val focused: Boolean = false,
-    val typedText: String = ""
+    val typedText: String = "",
+    val checkable: Boolean = false,
+    val checked: Boolean = false,
+    val selected: Boolean = false,
+    val enabled: Boolean = true
 )
 
 data class LiveScreenState(
@@ -63,6 +67,9 @@ data class LiveScreenState(
                 if (n.editable) append("e")
                 if (n.scrollable) append("s")
                 if (n.focused) append("f")
+                if (n.checkable) append(if (n.checked) ",chk=ON" else ",chk=OFF")
+                if (n.selected) append(",sel")
+                if (!n.enabled) append(",dis")
             }.ifBlank { "-" }
             val typedPart = if (n.editable && n.typedText.isNotBlank()) " [typed=\"${n.typedText.take(32)}\"]" else ""
             "${n.index} | ${n.label}$typedPart | $flags | ${n.centerX},${n.centerY} | ${n.viewId}"
@@ -230,21 +237,39 @@ class JarvisAccess : AccessibilityService() {
         }
     }
 
+    private fun isCandidateControlWindow(win: AccessibilityWindowInfo): Boolean {
+        val root = win.root ?: return false
+        val pkg = root.packageName?.toString().orEmpty()
+        if (pkg.isBlank() || pkg == packageName) return false
+        if (win.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD ||
+            win.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+        ) {
+            return false
+        }
+        if (win.type == AccessibilityWindowInfo.TYPE_APPLICATION) {
+            return true
+        }
+        return win.type == AccessibilityWindowInfo.TYPE_SYSTEM && (
+            pkg.contains("permission", ignoreCase = true) ||
+                pkg == "com.android.systemui" ||
+                pkg == "android" ||
+                pkg.contains("packageinstaller", ignoreCase = true)
+            )
+    }
+
     private fun resolveBestActiveRoot(): AccessibilityNodeInfo? {
         val active = try { rootInActiveWindow } catch (_: Exception) { null }
         val activePkg = active?.packageName?.toString().orEmpty()
         val winList = try { windows } catch (_: Exception) { null }
 
         if (isAgentLoopActive && !winList.isNullOrEmpty()) {
-            val appWindows = winList.filter { win ->
-                win.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
-                    win.root != null &&
-                    win.root?.packageName?.toString() != packageName
-            }
-            val preferred = appWindows.firstOrNull { it.isActive }
-                ?: appWindows.firstOrNull { it.isFocused }
-                ?: appWindows.lastOrNull()
-            if (preferred?.root != null) return preferred.root
+            val candidates = winList
+                .filter { isCandidateControlWindow(it) }
+                .sortedByDescending { it.layer }
+            val dialogOrFocused = candidates.firstOrNull { it.isFocused && it.isActive }
+                ?: candidates.firstOrNull { it.isFocused || it.isActive }
+                ?: candidates.firstOrNull()
+            if (dialogOrFocused?.root != null) return dialogOrFocused.root
         }
 
         val preferExternal = isAgentLoopActive && activePkg == packageName
@@ -252,12 +277,12 @@ class JarvisAccess : AccessibilityService() {
             return active
         }
         if (!winList.isNullOrEmpty()) {
-            val externalAppRoot = winList.lastOrNull { win ->
-                win.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
-                    win.root != null &&
-                    win.root?.packageName?.toString() != packageName
-            }?.root
-            if (externalAppRoot != null) return externalAppRoot
+            val externalRoot = winList
+                .filter { isCandidateControlWindow(it) }
+                .sortedByDescending { it.layer }
+                .firstOrNull()
+                ?.root
+            if (externalRoot != null) return externalRoot
             val anyRoot = winList.lastOrNull {
                 it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.root != null
             }?.root ?: winList.lastOrNull { it.root != null }?.root
@@ -266,19 +291,19 @@ class JarvisAccess : AccessibilityService() {
         return active
     }
 
-    private fun collectDescendantSummary(root: AccessibilityNodeInfo, limitParts: Int = 3): String {
+    private fun collectDescendantSummary(root: AccessibilityNodeInfo, limitParts: Int = 4): String {
         val parts = mutableListOf<String>()
         val q = ArrayDeque<AccessibilityNodeInfo>()
         for (i in 0 until root.childCount) {
             root.getChild(i)?.let { q.add(it) }
         }
         var visited = 0
-        while (q.isNotEmpty() && parts.size < limitParts && visited < 18) {
+        while (q.isNotEmpty() && parts.size < limitParts && visited < 26) {
             val c = q.removeFirst()
             visited++
             val t = c.text?.toString()?.trim().orEmpty()
             val d = c.contentDescription?.toString()?.trim().orEmpty()
-            val piece = t.ifBlank { d }.take(32)
+            val piece = t.ifBlank { d }.take(36)
             if (piece.isNotBlank() && parts.none { it.equals(piece, ignoreCase = true) }) {
                 parts.add(piece)
             }
@@ -286,7 +311,7 @@ class JarvisAccess : AccessibilityService() {
                 c.getChild(i)?.let { q.add(it) }
             }
         }
-        return parts.joinToString(" · ").take(64)
+        return parts.joinToString(" · ").take(80)
     }
 
     fun refreshScreenTree(pkgHint: String = ""): LiveScreenState = synchronized(treeLock) {
@@ -332,7 +357,7 @@ class JarvisAccess : AccessibilityService() {
                     if (combinedLabel.isBlank() && (node.isClickable || node.isEditable)) {
                         combinedLabel = collectDescendantSummary(node)
                     }
-                    val important = node.isClickable || node.isEditable || node.isScrollable || combinedLabel.isNotBlank()
+                    val important = node.isClickable || node.isEditable || node.isScrollable || node.isCheckable || combinedLabel.isNotBlank()
                     if (important) {
                         val idx = snapshots.size
                         nodeInfos.add(node)
@@ -349,7 +374,11 @@ class JarvisAccess : AccessibilityService() {
                                 normX = (rect.centerX().toFloat() / sw).coerceIn(0f, 1f),
                                 normY = (rect.centerY().toFloat() / sh).coerceIn(0f, 1f),
                                 focused = node.isFocused,
-                                typedText = actualTyped.take(40)
+                                typedText = actualTyped.take(40),
+                                checkable = node.isCheckable,
+                                checked = node.isChecked,
+                                selected = node.isSelected,
+                                enabled = node.isEnabled
                             )
                         )
                     }
@@ -361,8 +390,14 @@ class JarvisAccess : AccessibilityService() {
         }
 
         cachedNodes = nodeInfos
-        val hash = (pkg.hashCode() * 31) + snapshots.take(40).sumOf {
-            it.label.hashCode() + it.typedText.hashCode() * 3 + (if (it.focused) 19 else 0) + it.centerX * 7 + it.centerY * 13
+        val hash = (pkg.hashCode() * 31) + snapshots.take(50).sumOf {
+            it.label.hashCode() +
+                it.typedText.hashCode() * 3 +
+                (if (it.focused) 19 else 0) +
+                (if (it.checked) 37 else 0) +
+                (if (it.selected) 53 else 0) +
+                it.centerX * 7 +
+                it.centerY * 13
         }
         val state = LiveScreenState(
             packageName = pkg,
@@ -464,13 +499,13 @@ class JarvisAccess : AccessibilityService() {
         if (node != null) {
             try {
                 if (node.refresh()) {
-                    if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    if (node.isClickable && node.isEnabled && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                         return true
                     }
                     var parent = node.parent
                     var depth = 0
                     while (parent != null && depth < 5) {
-                        if (parent.isClickable && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        if (parent.isClickable && parent.isEnabled && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                             return true
                         }
                         parent = parent.parent
@@ -502,6 +537,7 @@ class JarvisAccess : AccessibilityService() {
     }
 
     suspend fun typeIntoNode(index: Int, value: String, submit: Boolean = false): Boolean {
+        val snap = _liveState.value.nodes.getOrNull(index)
         val node = cachedNodes.getOrNull(index) ?: return false
         val alreadyEditableAndFocused = runCatching {
             node.refresh() && node.isEditable && node.isFocused
@@ -514,20 +550,25 @@ class JarvisAccess : AccessibilityService() {
                 return true
             }
         } else {
+            var clickedOk = false
             try {
                 node.refresh()
                 if (!node.isEditable || !node.isFocused) {
-                    node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    clickedOk = node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 }
                 node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             } catch (_: Exception) {
+            }
+            if (!clickedOk && snap != null) {
+                tapNormalized(snap.normX, snap.normY)
             }
         }
         // After click/focus, some search bars replace the tapped view with the actual focused EditText
         var targetNode = node
         val maxFocusTries = if (runCatching { node.refresh(); node.isEditable }.getOrDefault(false)) 1 else 4
+        var triedGestureFocus = false
         for (attempt in 1..maxFocusTries) {
-            delay(if (attempt == 1) 140L else 120L)
+            delay(if (attempt == 1) 160L else 140L)
             val resolved = try {
                 val refreshed = refreshScreenTree()
                 val focused = resolveBestActiveRoot()?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
@@ -550,6 +591,10 @@ class JarvisAccess : AccessibilityService() {
             if (resolved != null) {
                 targetNode = resolved
                 break
+            }
+            if (!triedGestureFocus && snap != null) {
+                triedGestureFocus = true
+                tapNormalized(snap.normX, snap.normY)
             }
         }
 

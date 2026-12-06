@@ -210,15 +210,17 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val cfg = configStore.getConfig()
+                manuallyStoppedWake = !cfg.wakeWordEnabled
                 OrbStateBus.setHue(cfg.orbHueDegrees)
                 OrbStateBus.setOverlaySettings(cfg.overlay)
                 voiceIn.setWakeWord(cfg.wakeWord)
                 voiceIn.setStopWord(cfg.stopWord)
                 voiceIn.setRecognitionLanguage(cfg.speakingLanguageStyle)
-                monitorManager.runTick { alertMsg, _ ->
+                monitorManager.runTick { alertMsg, mood ->
                     viewModelScope.launch {
-                        dao.insertChatMessage(ChatMessageEntity(role = "system", text = alertMsg))
-                        voiceOut.enqueueSentence(alertMsg)
+                        val finalAlert = applyLearnedOutputRulesIfNeeded("phone monitor alert", alertMsg, mood)
+                        dao.insertChatMessage(ChatMessageEntity(role = "system", text = finalAlert))
+                        voiceOut.enqueueSentence(finalAlert)
                     }
                 }
             }
@@ -237,13 +239,23 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
         JarvisService.wakeRequestedListener = {
             viewModelScope.launch(Dispatchers.Main) {
-                voiceIn.wakeImmediatelyForCommand(config.value.followUpSeconds)
+                val keepWakeArmed = !manuallyStoppedWake && configStore.getConfig().wakeWordEnabled
+                voiceIn.wakeImmediatelyForCommand(config.value.followUpSeconds, keepWakeArmedAfter = keepWakeArmed)
+            }
+        }
+        JarvisService.stopRequestedListener = {
+            viewModelScope.launch(Dispatchers.Main) {
+                manuallyStoppedWake = true
+                configStore.updateConfig { it.copy(wakeWordEnabled = false) }
+                voiceIn.stopAll()
+                voiceOut.stopSpeaking()
             }
         }
         JarvisService.alertListener = { msg ->
             viewModelScope.launch {
-                dao.insertChatMessage(ChatMessageEntity(role = "system", text = msg))
-                voiceOut.enqueueSentence(msg)
+                val finalAlert = applyLearnedOutputRulesIfNeeded("incoming alert", msg, SituationMood.NOTIFICATION)
+                dao.insertChatMessage(ChatMessageEntity(role = "system", text = finalAlert))
+                voiceOut.enqueueSentence(finalAlert)
             }
         }
     }
@@ -271,24 +283,43 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun ensureWakeWordAutoStartedIfPermitted() {
-        if (!manuallyStoppedWake && hasMicPermission() && !isListeningActive.value) {
-            if (!JarvisService.isRunning) {
-                runCatching { JarvisService.start(ctx) }
+        viewModelScope.launch {
+            val cfg = runCatching { configStore.getConfig() }.getOrDefault(config.value)
+            manuallyStoppedWake = !cfg.wakeWordEnabled
+            if (!cfg.wakeWordEnabled || manuallyStoppedWake) {
+                if (isListeningActive.value) {
+                    voiceIn.stopAll()
+                } else {
+                    OrbStateBus.setRunState(JarvisRunState.IDLE, "Wake word OFF")
+                }
+                return@launch
             }
-            voiceIn.startAlwaysOnWakeWord(config.value.wakeWord)
+            if (hasMicPermission() && !isListeningActive.value) {
+                if (!JarvisService.isRunning) {
+                    runCatching { JarvisService.start(ctx) }
+                }
+                voiceIn.startAlwaysOnWakeWord(cfg.wakeWord)
+            }
         }
     }
 
     fun toggleAssistantService() {
-        if (isListeningActive.value) {
+        val currentlyEnabled = isListeningActive.value || config.value.wakeWordEnabled
+        if (currentlyEnabled) {
             manuallyStoppedWake = true
             voiceIn.stopAll()
             voiceOut.stopSpeaking()
+            viewModelScope.launch {
+                configStore.updateConfig { it.copy(wakeWordEnabled = false) }
+            }
             if (JarvisService.isRunning && !overlaySettings.value.enabled) {
                 JarvisService.stop(ctx)
             }
         } else {
             manuallyStoppedWake = false
+            viewModelScope.launch {
+                configStore.updateConfig { it.copy(wakeWordEnabled = true) }
+            }
             JarvisService.start(ctx)
             if (hasMicPermission()) {
                 voiceIn.startAlwaysOnWakeWord(config.value.wakeWord)
@@ -303,13 +334,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             voiceOut.stopSpeaking()
             return
         }
-        manuallyStoppedWake = false
+        val keepWakeArmed = config.value.wakeWordEnabled && !manuallyStoppedWake
         if (!JarvisService.isRunning) {
             JarvisService.start(ctx)
         }
         if (hasMicPermission()) {
-            // Also keep always-on wake word armed once the command finishes
-            voiceIn.wakeImmediatelyForCommand(config.value.followUpSeconds, keepWakeArmedAfter = true)
+            // Preserve user's Wake ON/OFF preference after single command completes
+            voiceIn.wakeImmediatelyForCommand(config.value.followUpSeconds, keepWakeArmedAfter = keepWakeArmed)
         } else {
             onMicPermissionDenied()
         }
@@ -588,6 +619,34 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         voiceOut.enqueueSentence(msg)
                         return@launch
                     }
+                    is FastIntentResult.SetWakeListening -> {
+                        if (!fast.enabled) {
+                            manuallyStoppedWake = true
+                            configStore.updateConfig { it.copy(wakeWordEnabled = false) }
+                            voiceIn.stopAll()
+                            if (JarvisService.isRunning && !overlaySettings.value.enabled) {
+                                JarvisService.stop(ctx)
+                            }
+                            val msg = "ठीक है, wake word पूरी तरह बंद कर दिया है।"
+                            OrbStateBus.setRunState(JarvisRunState.IDLE, "Wake word OFF")
+                            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
+                            voiceOut.enqueueSentence(msg)
+                        } else {
+                            manuallyStoppedWake = false
+                            configStore.updateConfig { it.copy(wakeWordEnabled = true) }
+                            if (!JarvisService.isRunning) {
+                                JarvisService.start(ctx)
+                            }
+                            if (hasMicPermission()) {
+                                voiceIn.startAlwaysOnWakeWord(cfg.wakeWord)
+                            }
+                            val msg = "ठीक है, wake word चालू कर दिया है — बोलो ${cfg.wakeWord}।"
+                            OrbStateBus.setSituation(SituationMood.HAPPY, detail = "Wake word ON")
+                            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
+                            voiceOut.enqueueSentence(msg)
+                        }
+                        return@launch
+                    }
                     is FastIntentResult.SetLimitsVoice -> {
                         applyVoiceLimits(fast)
                         return@launch
@@ -837,9 +896,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     "scroll", "स्क्रॉल", "swipe", "स्वाइप", "niche ja", "upar ja", "नीचे जा", "ऊपर जा",
                     "type ", "टाइप", "likho", "लिखो", "likh ", "लिख ",
                     "open ", "kholo", "khol ke", "खोलो", "खोल के", "chalao", "settings me", "सेटिंग",
-                    "on karo", "off karo", "enable ", "disable ", "band kar", "बंद कर",
+                    "on karo", "off karo", "chalu kar", "enable ", "disable ", "band kar",
+                    "ऑन कर", "ऑफ कर", "चालू कर", "बंद कर", "बटन",
                     "pinterest", "पिनटेरेस्ट", "instagram", "इंस्टाग्राम", "youtube pe", "youtube par", "यूट्यूब पर", "यूट्यूब पे",
-                    "telegram", "टेलीग्राम", "chrome", "क्रोम", "facebook", "फेसबुक", "amazon", "flipkart"
+                    "telegram", "टेलीग्राम", "chrome", "क्रोम", "facebook", "फेसबुक", "amazon", "flipkart",
+                    "wi-fi", "wifi", "bluetooth", "hotspot"
                 )
                 if (isPhoneControlGoal) {
                     OrbStateBus.setRunState(JarvisRunState.THINKING, "Planning phone control...")
@@ -959,16 +1020,20 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private suspend fun saveLearnedRule(rawRule: String, category: String = "output_rule") {
         val clean = rawRule.trim()
         if (clean.isBlank()) return
-        val newTokens = clean.lowercase().split(Regex("[\\s,।.!?]+")).filter { it.length >= 3 }.toSet()
+        val newContentTokens = extractRuleContentTokens(clean)
         val existingRules = dao.getAllMemoryFacts().filter {
             it.category == "output_rule" || it.category == "behavior_rule"
         }
-        // Remove near-duplicate existing rules cleanly so updates override older phrasings cleanly
+        // Remove near-duplicate OR same-topic updated rules so newest user preference supersedes older ones cleanly
         for (old in existingRules) {
-            val oldTokens = old.value.lowercase().split(Regex("[\\s,।.!?]+")).filter { it.length >= 3 }.toSet()
-            val unionSize = (newTokens + oldTokens).size.coerceAtLeast(1)
-            val overlapRatio = (newTokens intersect oldTokens).size.toFloat() / unionSize.toFloat()
-            if (old.value.equals(clean, ignoreCase = true) || overlapRatio >= 0.72f) {
+            val oldContentTokens = extractRuleContentTokens(old.value)
+            val shared = newContentTokens intersect oldContentTokens
+            val unionSize = (newContentTokens + oldContentTokens).size.coerceAtLeast(1)
+            val overlapRatio = shared.size.toFloat() / unionSize.toFloat()
+            if (old.value.equals(clean, ignoreCase = true) ||
+                overlapRatio >= 0.45f ||
+                shared.size >= 2
+            ) {
                 dao.deleteMemoryFact(old.id)
             }
         }
@@ -981,17 +1046,22 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    private fun buildRuleKey(text: String, prefix: String = "rule"): String {
+    private fun extractRuleContentTokens(text: String): Set<String> {
         val stopWords = setOf(
             "ab", "se", "aaj", "nahi", "mat", "bolo", "bolni", "bolna", "batana", "batao",
-            "sirf", "kewal", "keval", "puri", "poori", "pura", "poora", "karo", "hai", "aur",
-            "only", "just", "the", "and", "not", "never", "always", "hamesha"
+            "sirf", "kewal", "keval", "puri", "poori", "pura", "poora", "karo", "kar", "hai", "aur",
+            "only", "just", "the", "and", "not", "never", "always", "hamesha", "chahiye", "dena", "me", "ka", "ki", "ke",
+            "नहीं", "मत", "बोलो", "बोलना", "बताना", "बताओ", "सिर्फ", "केवल", "करो", "है", "और", "हमेशा", "चाहिए"
         )
-        val tokens = text.lowercase()
-            .replace(Regex("[^a-z0-9\\s]"), " ")
+        return text.lowercase()
+            .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
             .split(Regex("\\s+"))
             .filter { it.length >= 3 && it !in stopWords }
-            .take(2)
+            .toSet()
+    }
+
+    private fun buildRuleKey(text: String, prefix: String = "rule"): String {
+        val tokens = extractRuleContentTokens(text).take(2)
         val slug = if (tokens.isEmpty()) "custom" else tokens.joinToString("_")
         return "${prefix}_$slug"
     }
@@ -1065,8 +1135,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun saveSecrets(updated: JarvisSecrets) {
         val prevKey = configStore.getSecrets().elevenLabsApiKey.trim()
         configStore.saveSecrets(updated)
-        _secrets.value = updated
-        if (updated.elevenLabsApiKey.trim() != prevKey) {
+        val refreshed = configStore.getSecrets()
+        _secrets.value = refreshed
+        if (refreshed.elevenLabsApiKey.trim() != prevKey) {
             voiceOut.resetWarningState()
         }
     }
@@ -1075,8 +1146,19 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val prev = configStore.getSecrets()
         val next = transform(prev)
         configStore.saveSecrets(next)
-        _secrets.value = next
-        if (next.elevenLabsApiKey.trim() != prev.elevenLabsApiKey.trim()) {
+        val refreshed = configStore.getSecrets()
+        _secrets.value = refreshed
+        if (refreshed.elevenLabsApiKey.trim() != prev.elevenLabsApiKey.trim()) {
+            voiceOut.resetWarningState()
+        }
+    }
+
+    fun restoreBundledSecret(field: JarvisConfigStore.BundledSecretField) {
+        val prevEleven = configStore.getSecrets().elevenLabsApiKey.trim()
+        configStore.restoreBundledSecret(field)
+        val refreshed = configStore.getSecrets()
+        _secrets.value = refreshed
+        if (refreshed.elevenLabsApiKey.trim() != prevEleven) {
             voiceOut.resetWarningState()
         }
     }

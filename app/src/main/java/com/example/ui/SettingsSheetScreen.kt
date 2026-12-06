@@ -71,6 +71,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.accessibility.JarvisAccess
 import com.example.ai.ModelDiscoveryReport
 import com.example.data.ActivityLogEntity
+import com.example.data.JarvisConfigStore
 import com.example.data.JarvisRuntimeConfig
 import com.example.data.JarvisSecrets
 import com.example.data.MemoryFactEntity
@@ -245,7 +246,23 @@ fun SettingsScreen(
                     OutlinedTextField(value = userName, onValueChange = { userName = it }, label = { Text("Your Name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                     OutlinedTextField(value = wakeWord, onValueChange = { wakeWord = it }, label = { Text("Wake Word (Latin for offline Vosk)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                     OutlinedTextField(value = stopWord, onValueChange = { stopWord = it }, label = { Text("Stop Word (Sunna band karke sleep mode)") }, modifier = Modifier.fillMaxWidth().testTag("stop_word_input"), singleLine = true)
-                    OutlinedTextField(value = elevenKey, onValueChange = { elevenKey = it }, label = { Text("ElevenLabs API Key") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    EditableSecretField(
+                        value = elevenKey,
+                        onValueChange = { elevenKey = it },
+                        label = "ElevenLabs API Key",
+                        inputTestTag = "elevenlabs_api_key_input",
+                        clearTestTag = "clear_elevenlabs_key_button",
+                        restoreTestTag = "restore_elevenlabs_key_button",
+                        onClear = {
+                            elevenKey = ""
+                            viewModel.updateSecrets { it.copy(elevenLabsApiKey = "") }
+                        },
+                        canRestoreBundled = viewModel.configStore.hasBundledSecret(JarvisConfigStore.BundledSecretField.ELEVENLABS) &&
+                            !viewModel.configStore.isUsingBundledDefault(JarvisConfigStore.BundledSecretField.ELEVENLABS),
+                        onRestoreBundled = {
+                            viewModel.restoreBundledSecret(JarvisConfigStore.BundledSecretField.ELEVENLABS)
+                        }
+                    )
 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
@@ -481,19 +498,58 @@ fun SettingsScreen(
             item {
                 SettingsCard("AI PROVIDERS & MODEL DIAGNOSTICS") {
                     Text(
-                        text = "Built-in Firebase AI Logic active hai. Agar real phone APK me App Check fail ho to neeche apni Gemini API Key (Google AI Studio) daal kar SAVE KEYS dabao:",
+                        text = "Built-in Firebase AI Logic active hai. Pre-configured keys automatically judi rehti hain; aap neeche se kisi bhi key ko edit ya delete button se hata sakte ho:",
                         style = MaterialTheme.typography.bodySmall,
                         color = JarvisTextMuted
                     )
-                    OutlinedTextField(
+                    EditableSecretField(
                         value = geminiKey,
                         onValueChange = { geminiKey = it },
-                        label = { Text("Gemini API Key (Google AI Studio)") },
-                        modifier = Modifier.fillMaxWidth().testTag("gemini_api_key_input"),
-                        singleLine = true
+                        label = "Gemini API Key (Google AI Studio)",
+                        inputTestTag = "gemini_api_key_input",
+                        clearTestTag = "clear_gemini_key_button",
+                        restoreTestTag = "restore_gemini_key_button",
+                        onClear = {
+                            geminiKey = ""
+                            viewModel.updateSecrets { it.copy(geminiApiKey = "") }
+                        },
+                        canRestoreBundled = false,
+                        onRestoreBundled = {}
                     )
-                    OutlinedTextField(value = groqKey, onValueChange = { groqKey = it }, label = { Text("Groq API Key (Optional)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    OutlinedTextField(value = openRouterKey, onValueChange = { openRouterKey = it }, label = { Text("OpenRouter API Key (Optional)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    EditableSecretField(
+                        value = groqKey,
+                        onValueChange = { groqKey = it },
+                        label = "Groq API Key (Optional)",
+                        inputTestTag = "groq_api_key_input",
+                        clearTestTag = "clear_groq_key_button",
+                        restoreTestTag = "restore_groq_key_button",
+                        onClear = {
+                            groqKey = ""
+                            viewModel.updateSecrets { it.copy(groqApiKey = "") }
+                        },
+                        canRestoreBundled = viewModel.configStore.hasBundledSecret(JarvisConfigStore.BundledSecretField.GROQ) &&
+                            !viewModel.configStore.isUsingBundledDefault(JarvisConfigStore.BundledSecretField.GROQ),
+                        onRestoreBundled = {
+                            viewModel.restoreBundledSecret(JarvisConfigStore.BundledSecretField.GROQ)
+                        }
+                    )
+                    EditableSecretField(
+                        value = openRouterKey,
+                        onValueChange = { openRouterKey = it },
+                        label = "OpenRouter API Key (Optional)",
+                        inputTestTag = "openrouter_api_key_input",
+                        clearTestTag = "clear_openrouter_key_button",
+                        restoreTestTag = "restore_openrouter_key_button",
+                        onClear = {
+                            openRouterKey = ""
+                            viewModel.updateSecrets { it.copy(openRouterApiKey = "") }
+                        },
+                        canRestoreBundled = viewModel.configStore.hasBundledSecret(JarvisConfigStore.BundledSecretField.OPENROUTER) &&
+                            !viewModel.configStore.isUsingBundledDefault(JarvisConfigStore.BundledSecretField.OPENROUTER),
+                        onRestoreBundled = {
+                            viewModel.restoreBundledSecret(JarvisConfigStore.BundledSecretField.OPENROUTER)
+                        }
+                    )
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
@@ -840,3 +896,55 @@ private fun isAccessibilityEnabledInSettings(context: Context): Boolean {
         false
     }
 }
+
+@Composable
+private fun EditableSecretField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    inputTestTag: String,
+    clearTestTag: String,
+    restoreTestTag: String,
+    onClear: () -> Unit,
+    canRestoreBundled: Boolean,
+    onRestoreBundled: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            label = { Text(label) },
+            modifier = Modifier.weight(1f).testTag(inputTestTag),
+            singleLine = true
+        )
+        if (value.isNotBlank()) {
+            IconButton(
+                onClick = onClear,
+                modifier = Modifier.size(48.dp).testTag(clearTestTag)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = "Remove $label",
+                    tint = JarvisDanger
+                )
+            }
+        }
+        if (canRestoreBundled) {
+            IconButton(
+                onClick = onRestoreBundled,
+                modifier = Modifier.size(48.dp).testTag(restoreTestTag)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = "Restore built-in $label",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}
+

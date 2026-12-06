@@ -374,17 +374,80 @@ class JarvisCoreUnitTest {
         )
         assertNotNull(caughtPingPong)
 
-        // Forward progression (tap Search -> type Amit -> tap Amit) must NOT trigger loop halt
-        val normalHistory = listOf(
-            com.example.automation.AgentStepRecord("tap", "tap:search", hashBefore = 100, hashAfter = 200, succeeded = true),
-            com.example.automation.AgentStepRecord("type", "type:amit", hashBefore = 200, hashAfter = 300, succeeded = true)
+        // Forward progression across new screens even with matching button label must NOT false-trigger loop halt
+        val forwardSameLabel = listOf(
+            com.example.automation.AgentStepRecord("tap", "tap:next", hashBefore = 100, hashAfter = 200, succeeded = true),
+            com.example.automation.AgentStepRecord("tap", "tap:confirm", hashBefore = 200, hashAfter = 300, succeeded = true),
+            com.example.automation.AgentStepRecord("tap", "tap:next", hashBefore = 300, hashAfter = 400, succeeded = true)
         )
-        val noLoop = com.example.automation.PhoneAgentLoop.detectLoopCycle(
-            history = normalHistory,
-            candidateAction = "tap",
-            candidateTargetKey = "tap:amit",
-            currentHash = 300
+        assertEquals(
+            null,
+            com.example.automation.PhoneAgentLoop.detectLoopCycle(
+                history = forwardSameLabel,
+                candidateAction = "tap",
+                candidateTargetKey = "tap:confirm",
+                currentHash = 400
+            )
         )
-        assertEquals(null, noLoop)
+    }
+
+    @Test
+    fun wakeListeningToggle_and_screenNodeFlags_workCorrectly() {
+        val wakeOff = com.example.ai.FastIntentRouter.parseWakeListeningToggle("wake band karo")
+        assertTrue(wakeOff != null && !wakeOff.enabled)
+
+        val wakeWordOff = com.example.ai.FastIntentRouter.parseWakeListeningToggle("wake word off")
+        assertTrue(wakeWordOff != null && !wakeWordOff.enabled)
+
+        val wakeOn = com.example.ai.FastIntentRouter.parseWakeListeningToggle("wake word chalu karo")
+        assertTrue(wakeOn != null && wakeOn.enabled)
+
+        // Changing wake word name must NOT be treated as wake ON/OFF toggle
+        assertEquals(null, com.example.ai.FastIntentRouter.parseWakeListeningToggle("wake word alpha"))
+
+        val state = com.example.accessibility.LiveScreenState(
+            packageName = "com.android.settings",
+            appLabel = "Settings",
+            nodes = listOf(
+                com.example.accessibility.ScreenNodeSnapshot(
+                    index = 0,
+                    viewId = "switch_widget",
+                    label = "Wi-Fi",
+                    clickable = true,
+                    editable = false,
+                    scrollable = false,
+                    centerX = 900,
+                    centerY = 300,
+                    normX = 0.9f,
+                    normY = 0.2f,
+                    checkable = true,
+                    checked = true
+                )
+            )
+        )
+        val rendered = state.toPromptTree()
+        assertTrue(rendered.contains("chk=ON"))
+        assertTrue(rendered.contains("Wi-Fi"))
+    }
+
+    @Test
+    fun bundledSecretSanitizer_filtersPlaceholdersAndPreservesRealKeys() {
+        assertEquals("", com.example.data.JarvisConfigStore.sanitizeBundledSecret(""))
+        assertEquals("", com.example.data.JarvisConfigStore.sanitizeBundledSecret("   "))
+        assertEquals("", com.example.data.JarvisConfigStore.sanitizeBundledSecret("YOUR_ELEVENLABS_API_KEY_DEFAULT_VALUE"))
+        assertEquals("", com.example.data.JarvisConfigStore.sanitizeBundledSecret("SOME_CUSTOM_DEFAULT_VALUE"))
+        assertEquals("gsk_real_key_123", com.example.data.JarvisConfigStore.sanitizeBundledSecret("  gsk_real_key_123  "))
+
+        val bundled = "gsk_bundled_1"
+        val sig = com.example.data.JarvisConfigStore.bundledSignature(bundled)
+        // Fresh or never-cleared blank falls back to bundled key
+        assertEquals(bundled, com.example.data.JarvisConfigStore.resolveSecretValue(null, null, bundled))
+        assertEquals(bundled, com.example.data.JarvisConfigStore.resolveSecretValue("", null, bundled))
+        // Edited custom key overrides bundled key
+        assertEquals("gsk_custom_2", com.example.data.JarvisConfigStore.resolveSecretValue("gsk_custom_2", null, bundled))
+        // Explicitly removed bundled key stays removed
+        assertEquals("", com.example.data.JarvisConfigStore.resolveSecretValue("", sig, bundled))
+        // Updated bundled key in a newer build activates automatically
+        assertEquals("gsk_bundled_new", com.example.data.JarvisConfigStore.resolveSecretValue("", sig, "gsk_bundled_new"))
     }
 }

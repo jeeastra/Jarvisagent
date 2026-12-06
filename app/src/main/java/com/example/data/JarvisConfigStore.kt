@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.BuildConfig
 import com.example.orb.OverlaySettings
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -28,6 +29,7 @@ data class JarvisRuntimeConfig(
     val userName: String = "Boss",
     val wakeWord: String = "saim",
     val stopWord: String = "stop",
+    val wakeWordEnabled: Boolean = true,
     val orbHueDegrees: Float = 0f,
     val showChatOnHome: Boolean = true,
     val fontScaleMultiplier: Float = 1.0f,
@@ -92,6 +94,7 @@ class JarvisConfigStore(context: Context) {
         val USER_NAME = stringPreferencesKey("user_name")
         val WAKE_WORD = stringPreferencesKey("wake_word")
         val STOP_WORD = stringPreferencesKey("stop_word")
+        val WAKE_WORD_ENABLED = booleanPreferencesKey("wake_word_enabled")
         val ORB_HUE = floatPreferencesKey("orb_hue")
         val SHOW_CHAT_HOME = booleanPreferencesKey("show_chat_home")
         val FONT_SCALE = floatPreferencesKey("font_scale")
@@ -154,6 +157,7 @@ class JarvisConfigStore(context: Context) {
             userName = p[Keys.USER_NAME] ?: "Boss",
             wakeWord = effectiveWake,
             stopWord = (p[Keys.STOP_WORD] ?: "stop").lowercase().trim().ifBlank { "stop" },
+            wakeWordEnabled = p[Keys.WAKE_WORD_ENABLED] ?: true,
             orbHueDegrees = p[Keys.ORB_HUE] ?: 0f,
             showChatOnHome = p[Keys.SHOW_CHAT_HOME] ?: true,
             fontScaleMultiplier = p[Keys.FONT_SCALE] ?: 1.0f,
@@ -214,6 +218,7 @@ class JarvisConfigStore(context: Context) {
             p[Keys.USER_NAME] = updated.userName
             p[Keys.WAKE_WORD] = updated.wakeWord.lowercase().trim().ifBlank { "saim" }
             p[Keys.STOP_WORD] = updated.stopWord.lowercase().trim().ifBlank { "stop" }
+            p[Keys.WAKE_WORD_ENABLED] = updated.wakeWordEnabled
             p[Keys.ORB_HUE] = updated.orbHueDegrees
             p[Keys.SHOW_CHAT_HOME] = updated.showChatOnHome
             p[Keys.FONT_SCALE] = updated.fontScaleMultiplier
@@ -262,11 +267,15 @@ class JarvisConfigStore(context: Context) {
         syncFilesDirJson(updated)
     }
 
+    enum class BundledSecretField {
+        GROQ, OPENROUTER, ELEVENLABS
+    }
+
     fun getSecrets(): JarvisSecrets = JarvisSecrets(
         geminiApiKey = privatePrefs.getString("gemini_key", "") ?: "",
-        groqApiKey = privatePrefs.getString("groq_key", "") ?: "",
-        openRouterApiKey = privatePrefs.getString("openrouter_key", "") ?: "",
-        elevenLabsApiKey = privatePrefs.getString("elevenlabs_key", "") ?: "",
+        groqApiKey = resolveSecret("groq_key", "groq_key_cleared_sig", BuildConfig.GROQ_API_KEY),
+        openRouterApiKey = resolveSecret("openrouter_key", "openrouter_key_cleared_sig", BuildConfig.OPENROUTER_API_KEY),
+        elevenLabsApiKey = resolveSecret("elevenlabs_key", "elevenlabs_key_cleared_sig", BuildConfig.ELEVENLABS_API_KEY),
         githubPat = privatePrefs.getString("github_pat", "") ?: "",
         youtubeClientId = privatePrefs.getString("yt_client_id", "") ?: "",
         youtubeClientSecret = privatePrefs.getString("yt_client_secret", "") ?: "",
@@ -278,12 +287,76 @@ class JarvisConfigStore(context: Context) {
         ownerVoiceprintJson = privatePrefs.getString("owner_voiceprint", "") ?: ""
     )
 
-    fun saveSecrets(secrets: JarvisSecrets) {
+    fun hasBundledSecret(field: BundledSecretField): Boolean =
+        sanitizeBundledSecret(rawBundledValue(field)).isNotBlank()
+
+    fun isUsingBundledDefault(field: BundledSecretField): Boolean {
+        val bundled = sanitizeBundledSecret(rawBundledValue(field))
+        if (bundled.isBlank()) return false
+        val current = when (field) {
+            BundledSecretField.GROQ -> resolveSecret("groq_key", "groq_key_cleared_sig", BuildConfig.GROQ_API_KEY)
+            BundledSecretField.OPENROUTER -> resolveSecret("openrouter_key", "openrouter_key_cleared_sig", BuildConfig.OPENROUTER_API_KEY)
+            BundledSecretField.ELEVENLABS -> resolveSecret("elevenlabs_key", "elevenlabs_key_cleared_sig", BuildConfig.ELEVENLABS_API_KEY)
+        }
+        return current == bundled
+    }
+
+    fun restoreBundledSecret(field: BundledSecretField) {
+        val (prefKey, clearedKey) = when (field) {
+            BundledSecretField.GROQ -> "groq_key" to "groq_key_cleared_sig"
+            BundledSecretField.OPENROUTER -> "openrouter_key" to "openrouter_key_cleared_sig"
+            BundledSecretField.ELEVENLABS -> "elevenlabs_key" to "elevenlabs_key_cleared_sig"
+        }
         privatePrefs.edit()
+            .remove(prefKey)
+            .remove(clearedKey)
+            .apply()
+    }
+
+    private fun rawBundledValue(field: BundledSecretField): String = when (field) {
+        BundledSecretField.GROQ -> BuildConfig.GROQ_API_KEY
+        BundledSecretField.OPENROUTER -> BuildConfig.OPENROUTER_API_KEY
+        BundledSecretField.ELEVENLABS -> BuildConfig.ELEVENLABS_API_KEY
+    }
+
+    private fun resolveSecret(prefKey: String, clearedSigKey: String, bundledFallback: String): String {
+        return resolveSecretValue(
+            saved = privatePrefs.getString(prefKey, null),
+            clearedSig = privatePrefs.getString(clearedSigKey, null),
+            bundledFallback = bundledFallback
+        )
+    }
+
+    companion object {
+        fun sanitizeBundledSecret(raw: String?): String {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isBlank()) return ""
+            if (trimmed.startsWith("YOUR_", ignoreCase = true) ||
+                trimmed.endsWith("_DEFAULT_VALUE", ignoreCase = true)
+            ) {
+                return ""
+            }
+            return trimmed
+        }
+
+        fun bundledSignature(bundled: String): String =
+            if (bundled.isBlank()) "" else bundled.hashCode().toString()
+
+        fun resolveSecretValue(saved: String?, clearedSig: String?, bundledFallback: String?): String {
+            val cleanSaved = saved?.trim().orEmpty()
+            if (cleanSaved.isNotBlank()) return cleanSaved
+            val cleanBundled = sanitizeBundledSecret(bundledFallback)
+            if (cleanBundled.isBlank()) return ""
+            if (!clearedSig.isNullOrBlank() && clearedSig == bundledSignature(cleanBundled)) {
+                return ""
+            }
+            return cleanBundled
+        }
+    }
+
+    fun saveSecrets(secrets: JarvisSecrets) {
+        val editor = privatePrefs.edit()
             .putString("gemini_key", secrets.geminiApiKey.trim())
-            .putString("groq_key", secrets.groqApiKey.trim())
-            .putString("openrouter_key", secrets.openRouterApiKey.trim())
-            .putString("elevenlabs_key", secrets.elevenLabsApiKey.trim())
             .putString("github_pat", secrets.githubPat.trim())
             .putString("yt_client_id", secrets.youtubeClientId.trim())
             .putString("yt_client_secret", secrets.youtubeClientSecret.trim())
@@ -293,7 +366,33 @@ class JarvisConfigStore(context: Context) {
             .putString("meta_account_id", secrets.metaAccountId.trim())
             .putString("safety_pin", secrets.safetyPin.trim())
             .putString("owner_voiceprint", secrets.ownerVoiceprintJson)
-            .apply()
+
+        applyBundledAwareSecret(editor, "groq_key", "groq_key_cleared_sig", secrets.groqApiKey, BuildConfig.GROQ_API_KEY)
+        applyBundledAwareSecret(editor, "openrouter_key", "openrouter_key_cleared_sig", secrets.openRouterApiKey, BuildConfig.OPENROUTER_API_KEY)
+        applyBundledAwareSecret(editor, "elevenlabs_key", "elevenlabs_key_cleared_sig", secrets.elevenLabsApiKey, BuildConfig.ELEVENLABS_API_KEY)
+        editor.apply()
+    }
+
+    private fun applyBundledAwareSecret(
+        editor: android.content.SharedPreferences.Editor,
+        prefKey: String,
+        clearedSigKey: String,
+        newValue: String,
+        bundledFallback: String
+    ) {
+        val cleanNew = newValue.trim()
+        val cleanBundled = sanitizeBundledSecret(bundledFallback)
+        if (cleanNew.isNotBlank()) {
+            editor.putString(prefKey, cleanNew)
+            editor.remove(clearedSigKey)
+        } else {
+            editor.putString(prefKey, "")
+            if (cleanBundled.isNotBlank()) {
+                editor.putString(clearedSigKey, bundledSignature(cleanBundled))
+            } else {
+                editor.remove(clearedSigKey)
+            }
+        }
     }
 
     fun saveCrashLog(trace: String) {
@@ -326,6 +425,7 @@ class JarvisConfigStore(context: Context) {
                 put("title", cfg.title)
                 put("wakeWord", cfg.wakeWord)
                 put("stopWord", cfg.stopWord)
+                put("wakeWordEnabled", cfg.wakeWordEnabled)
                 put("orbHueDegrees", cfg.orbHueDegrees)
                 put("showChatOnHome", cfg.showChatOnHome)
                 put("overlayEnabled", cfg.overlay.enabled)
