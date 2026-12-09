@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RemoveRedEye
 import androidx.compose.material.icons.filled.Stop
@@ -86,6 +87,7 @@ fun HomeScreen(
     onStartTraining: () -> Unit,
     onStopTraining: () -> Unit,
     onRevokeGuest: () -> Unit = {},
+    onToggleGestureMode: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -95,10 +97,12 @@ fun HomeScreen(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Telemetry strip: live screen awareness + floating orb pill
+        // Telemetry strip: live screen awareness + gesture control pill + floating orb pill
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
@@ -107,12 +111,51 @@ fun HomeScreen(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
                 Text(
-                    text = "SCREEN: ${liveScreen.appLabel.take(18)}",
+                    text = "SCREEN: ${liveScreen.appLabel.take(14)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = JarvisTextMuted,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                 )
             }
+
+            AssistChip(
+                onClick = onToggleGestureMode,
+                modifier = Modifier.testTag("toggle_gesture_mode_chip"),
+                label = {
+                    Text(
+                        text = when {
+                            orbState.gestureModeActive && orbState.handDetected -> "HAND TRACKED"
+                            orbState.gestureModeActive -> "GESTURE: ON"
+                            else -> "GESTURE: OFF"
+                        },
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.PanTool,
+                        contentDescription = "Touchless Hand Gesture Mode Toggle",
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                colors = AssistChipDefaults.assistChipColors(
+                    containerColor = when {
+                        orbState.gestureModeActive && orbState.handDetected -> JarvisSuccess.copy(alpha = 0.22f)
+                        orbState.gestureModeActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                        else -> JarvisSurface
+                    },
+                    labelColor = when {
+                        orbState.gestureModeActive && orbState.handDetected -> JarvisSuccess
+                        orbState.gestureModeActive -> MaterialTheme.colorScheme.primary
+                        else -> JarvisTextMuted
+                    },
+                    leadingIconContentColor = when {
+                        orbState.gestureModeActive && orbState.handDetected -> JarvisSuccess
+                        orbState.gestureModeActive -> MaterialTheme.colorScheme.primary
+                        else -> JarvisTextMuted
+                    }
+                )
+            )
 
             AssistChip(
                 onClick = onToggleOverlay,

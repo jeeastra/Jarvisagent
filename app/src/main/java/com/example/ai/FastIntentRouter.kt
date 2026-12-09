@@ -12,6 +12,8 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.view.KeyEvent
 import com.example.accessibility.JarvisAccess
+import com.example.automation.AppControlCategory
+import com.example.automation.AppControlRegistry
 import com.example.automation.TaskTrainingManager
 import com.example.data.JarvisConfigStore
 import com.example.data.JarvisDao
@@ -64,6 +66,14 @@ sealed interface FastIntentResult {
     data class AddVoiceTodo(val title: String) : FastIntentResult
     data object ListVoiceTodosAndReminders : FastIntentResult
     data class ReplayTrainedTask(val taskId: Long) : FastIntentResult
+    data class ReadUnreadMessages(val appHint: String = "") : FastIntentResult
+    data class OpenAppBlocked(
+        val appName: String,
+        val packageName: String,
+        val category: AppControlCategory
+    ) : FastIntentResult
+    data class SetGestureMode(val enabled: Boolean) : FastIntentResult
+    data object ListInstalledApps : FastIntentResult
     data object TriggerSos : FastIntentResult
     data object NotMatched : FastIntentResult
 }
@@ -98,6 +108,9 @@ class FastIntentRouter(
         // 2b1. Wake word ON/OFF toggle command ("wake band karo", "wake word off", "wake on")
         parseWakeListeningToggle(text)?.let { return it }
 
+        // 2b1b. Touchless Hand Gesture Mode ON/OFF voice toggle ("enable gesture mode" / "disable gesture mode")
+        parseGestureModeToggle(text)?.let { return it }
+
         // 2b2. General User-Taught Output & Behavior Rules (MUST run before notifications/calendar/todos/phone control!)
         parseLearnedRuleCommand(text)?.let { return it }
 
@@ -119,7 +132,7 @@ class FastIntentRouter(
 
         // 4. Live screen / current app query (never guess)
         if (lower.containsAny("kaun sa app khula", "kis app me hoon", "which app is open", "home screen pe hoon", "screen pe kya hai")) {
-            val access = JarvisAccess.instance
+            val access = JarvisAccess.ensureConnected(context)
                 ?: return FastIntentResult.Handled(JarvisAccess.diagnoseUnavailable(context), SituationMood.CAUTION)
             val state = access.refreshScreenTree()
             val reply = when {
@@ -129,6 +142,14 @@ class FastIntentRouter(
             }
             return FastIntentResult.Handled(reply, SituationMood.FOCUSED)
         }
+
+        // 4a-pre. Read Unread Messages (WhatsApp / Telegram / Instagram / SMS via Notifications + Accessibility)
+        parseUnreadMessagesQuery(text)?.let { appHint ->
+            return FastIntentResult.ReadUnreadMessages(appHint)
+        }
+
+        // 4a-apps. Installed Apps List & App Control Checkboxes
+        parseInstalledAppsListQuery(text)?.let { return it }
 
         // 4a. Read Notifications cleanly with explicit Notification Listener check + rebind recovery
         if (isNotificationReadQuery(text)) {
@@ -362,7 +383,7 @@ class FastIntentRouter(
             return FastIntentResult.Handled("Accessibility settings खोल दी हैं, वहाँ से SAIM को ऑन कर दीजिए।", SituationMood.SETTINGS_GEAR)
         }
         if (lower in setOf("back", "back jao", "peeche jao", "पीछे जाओ", "बैक", "बैक जाओ")) {
-            val access = JarvisAccess.instance
+            val access = JarvisAccess.ensureConnected(context)
                 ?: return FastIntentResult.Handled(JarvisAccess.diagnoseUnavailable(context), SituationMood.CAUTION)
             val ok = access.globalActionByName("BACK")
             return FastIntentResult.Handled(
@@ -371,7 +392,7 @@ class FastIntentRouter(
             )
         }
         if (lower in setOf("home", "home screen", "home jao", "होम जाओ", "होम स्क्रीन")) {
-            val access = JarvisAccess.instance
+            val access = JarvisAccess.ensureConnected(context)
                 ?: return FastIntentResult.Handled(JarvisAccess.diagnoseUnavailable(context), SituationMood.CAUTION)
             val ok = access.globalActionByName("HOME")
             return FastIntentResult.Handled(
@@ -380,7 +401,7 @@ class FastIntentRouter(
             )
         }
         if (lower in setOf("recent apps", "recents", "recent kholo", "रीसेंट ऐप्स")) {
-            val access = JarvisAccess.instance
+            val access = JarvisAccess.ensureConnected(context)
                 ?: return FastIntentResult.Handled(JarvisAccess.diagnoseUnavailable(context), SituationMood.CAUTION)
             val ok = access.globalActionByName("RECENTS")
             return FastIntentResult.Handled(
@@ -389,7 +410,7 @@ class FastIntentRouter(
             )
         }
         if (lower in setOf("notifications kholo", "notification panel", "notifications dikhao", "notification bar", "नोटिफिकेशन खोलो", "नोटिफिकेशन दिखाओ", "नोटिफिकेशन पैनल")) {
-            val access = JarvisAccess.instance
+            val access = JarvisAccess.ensureConnected(context)
                 ?: return FastIntentResult.Handled(JarvisAccess.diagnoseUnavailable(context), SituationMood.CAUTION)
             val ok = access.globalActionByName("NOTIFICATIONS")
             return FastIntentResult.Handled(
@@ -398,7 +419,7 @@ class FastIntentRouter(
             )
         }
         if (lower in setOf("quick settings", "control center", "क्विक सेटिंग्स")) {
-            val access = JarvisAccess.instance
+            val access = JarvisAccess.ensureConnected(context)
                 ?: return FastIntentResult.Handled(JarvisAccess.diagnoseUnavailable(context), SituationMood.CAUTION)
             val ok = access.globalActionByName("QUICK_SETTINGS")
             return FastIntentResult.Handled(
@@ -407,7 +428,7 @@ class FastIntentRouter(
             )
         }
         if (lower.containsAny("screenshot lo", "take screenshot", "screen shot lo", "स्क्रीनशॉट लो", "स्क्रीनशॉट ले")) {
-            val access = JarvisAccess.instance
+            val access = JarvisAccess.ensureConnected(context)
                 ?: return FastIntentResult.Handled(JarvisAccess.diagnoseUnavailable(context), SituationMood.CAUTION)
             val ok = access.globalActionByName("SCREENSHOT")
             return FastIntentResult.Handled(
@@ -416,7 +437,7 @@ class FastIntentRouter(
             )
         }
         if (lower in setOf("scroll down", "niche scroll karo", "neeche scroll karo", "niche karo", "नीचे स्क्रॉल करो", "नीचे करो")) {
-            val access = JarvisAccess.instance
+            val access = JarvisAccess.ensureConnected(context)
                 ?: return FastIntentResult.Handled(JarvisAccess.diagnoseUnavailable(context), SituationMood.CAUTION)
             val ok = access.scrollDirection("DOWN")
             return FastIntentResult.Handled(
@@ -425,7 +446,7 @@ class FastIntentRouter(
             )
         }
         if (lower in setOf("scroll up", "upar scroll karo", "oopar scroll karo", "upar karo", "ऊपर स्क्रॉल करो", "ऊपर करो")) {
-            val access = JarvisAccess.instance
+            val access = JarvisAccess.ensureConnected(context)
                 ?: return FastIntentResult.Handled(JarvisAccess.diagnoseUnavailable(context), SituationMood.CAUTION)
             val ok = access.scrollDirection("UP")
             return FastIntentResult.Handled(
@@ -435,11 +456,11 @@ class FastIntentRouter(
         }
 
         // 11. Direct Single-App Open ("WhatsApp kholo", "व्हाट्सएप खोलो", "open Pinterest")
-        // Compound multi-step commands ("WhatsApp kholo aur Amit ko hi bhejo") bypass here to PhoneAgentLoop
+        // Enforces user's App Control Checkbox permissions (app OR its category must be checked)
         val isCompoundAppAction = lower.containsAny(
             " aur ", " and ", " ke ", " ko ", " me ", " pe ", " par ", " से ", " और ", " को ", " में ", " पर ",
             "bhejo", "भेजो", "send", "search", "सर्च", "likho", "लिखो", "type", "play", "scroll", "स्क्रॉल",
-            "message", "मैसेज", "मेसेज", "call", "tap", "click"
+            "message", "messages", "मैसेज", "मेसेज", "call", "tap", "click", "unread", "padh", "पढ़"
         )
         val openMatch = if (!isCompoundAppAction) {
             Regex(
@@ -455,7 +476,17 @@ class FastIntentRouter(
                 .replace(Regex("\\s+"), " ")
                 .trim()
             if (appName.isNotBlank()) {
-                val ok = JarvisAccess.instance?.launchAppWithFallback(appName) ?: launchPackageByName(appName)
+                val cfg = configStore.getConfig()
+                val installed = AppControlRegistry.loadInstalledLaunchableApps(context)
+                val targetApp = AppControlRegistry.detectTargetAppInCommand(appName, installed)
+                if (targetApp != null && !AppControlRegistry.isPackageAllowed(targetApp.packageName, targetApp.category, cfg, context.packageName)) {
+                    return FastIntentResult.OpenAppBlocked(
+                        appName = targetApp.label,
+                        packageName = targetApp.packageName,
+                        category = targetApp.category
+                    )
+                }
+                val ok = JarvisAccess.ensureConnected(context)?.launchAppWithFallback(appName) ?: launchPackageByName(appName)
                 return if (ok) {
                     FastIntentResult.Handled("$appName खोल दिया।", SituationMood.OPEN_APP)
                 } else {
@@ -636,6 +667,53 @@ class FastIntentRouter(
         }
 
         private fun String.containsAny(vararg keys: String): Boolean = keys.any { this.contains(it) }
+
+        fun parseUnreadMessagesQuery(rawText: String): String? {
+            if (parseLearnedRuleCommand(rawText) != null) return null
+            val lower = rawText.trim().lowercase()
+            if (lower.containsAny("bhej", "send ", "reply ", "likh", "type ", "भेज", "लिख", "रिप्लाई")) {
+                return null
+            }
+            val mentionsMsg = lower.containsAny(
+                "unread", "message", "messages", "msg", "msgs", "chat", "chats",
+                "अनरीड", "मैसेज", "मेसेज", "चैट", "संदेश"
+            )
+            if (!mentionsMsg) return null
+            val wantsRead = lower.contains("unread") || lower.contains("अनरीड") || lower.containsAny(
+                "padh", "padho", "bata", "batao", "suna", "sunao", "check", "read", "dikhao",
+                "kya aaya", "koi naya", "new ", "naya ", "naye ", "पढ़", "बता", "सुना", "रीड", "चेक", "आया", "आए"
+            )
+            if (!wantsRead) return null
+
+            return when {
+                lower.containsAny("whatsapp", "whats app", "व्हाट्सएप", "वाट्सएप") -> "whatsapp"
+                lower.containsAny("telegram", "टेलीग्राम") -> "telegram"
+                lower.containsAny("instagram", "insta", "इंस्टाग्राम", "इंस्टा") -> "instagram"
+                lower.containsAny("sms", "text message") -> "messages"
+                else -> ""
+            }
+        }
+
+        fun parseInstalledAppsListQuery(rawText: String): FastIntentResult.ListInstalledApps? {
+            if (parseLearnedRuleCommand(rawText) != null) return null
+            val lower = rawText.trim().lowercase().trimEnd('.', '!', '?', '।')
+            if (lower.isBlank()) return null
+            if (lower.containsAny("delete ", "uninstall ", "remove ")) return null
+
+            val explicitPhrases = listOf(
+                "installed apps", "installed app", "mere apps batao", "mere saare apps",
+                "saare apps", "apps ki list", "app list", "apps list",
+                "app control list", "app control kholo", "app checkboxes", "app checkbox",
+                "kaun kaun se app", "kaunse app", "kon kon se app", "kitne app",
+                "phone me kaunse app", "show installed apps", "list installed apps",
+                "list my apps", "mere ऐप्स", "मेरे ऐप्स", "इंस्टॉल्ड ऐप्स", "ऐप्स की लिस्ट",
+                "ऐप्स दिखाओ", "कौन कौन से ऐप", "ऐप कंट्रोल"
+            )
+            if (explicitPhrases.any { lower.contains(it) }) {
+                return FastIntentResult.ListInstalledApps
+            }
+            return null
+        }
 
         fun isNotificationReadQuery(rawText: String): Boolean {
             if (parseLearnedRuleCommand(rawText) != null) return false
@@ -1085,6 +1163,32 @@ class FastIntentRouter(
             }
             if (clean in onPhrases || onPhrases.any { clean.contains(it) }) {
                 return FastIntentResult.SetWakeListening(enabled = true)
+            }
+            return null
+        }
+
+        fun parseGestureModeToggle(rawText: String): FastIntentResult.SetGestureMode? {
+            val clean = rawText.trim().lowercase().trimEnd('.', '!', '?', '।')
+            if (clean.isBlank()) return null
+            val offPhrases = setOf(
+                "disable gesture mode", "gesture mode off", "turn off gesture mode",
+                "hand gesture off", "hand gesture mode off", "disable hand gesture",
+                "touchless control off", "touchless mode off", "stop gesture mode",
+                "gesture band karo", "gesture band kar do", "hand gesture band karo",
+                "जेस्चर मोड बंद", "हैंड जेस्चर बंद", "जेस्चर बंद करो"
+            )
+            val onPhrases = setOf(
+                "enable gesture mode", "gesture mode on", "turn on gesture mode",
+                "hand gesture on", "hand gesture mode on", "enable hand gesture",
+                "touchless control on", "touchless mode on", "start gesture mode",
+                "gesture chalu karo", "gesture on karo", "hand gesture chalu karo",
+                "जेस्चर मोड चालू", "हैंड जेस्चर चालू", "जेस्चर ऑन करो"
+            )
+            if (clean in offPhrases || offPhrases.any { clean.contains(it) }) {
+                return FastIntentResult.SetGestureMode(enabled = false)
+            }
+            if (clean in onPhrases || onPhrases.any { clean.contains(it) }) {
+                return FastIntentResult.SetGestureMode(enabled = true)
             }
             return null
         }

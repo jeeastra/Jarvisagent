@@ -254,6 +254,24 @@ class SaimEyesRenderer {
             handPresence = smoothHandPresence
         )
 
+        // Subtle green hand-detected dot on top-right corner when Touchless Hand Gesture mode is active
+        if (snapshot.gestureModeActive) {
+            val dotX = cx + half - cornerR * 0.68f
+            val dotY = cy - half + cornerR * 0.68f
+            val baseR = (side * 0.036f).coerceIn(3f, 8f)
+            if (snapshot.handDetected) {
+                val pulse = 0.85f + 0.20f * abs(sin(timeSec * 5.2f))
+                fillPaint.color = Color.argb(95, 34, 229, 132)
+                canvas.drawCircle(dotX, dotY, baseR * 1.95f * pulse, fillPaint)
+                fillPaint.color = Color.rgb(34, 229, 132)
+                canvas.drawCircle(dotX, dotY, baseR * pulse, fillPaint)
+            } else {
+                strokePaint.strokeWidth = (side * 0.012f).coerceIn(1.2f, 2.5f)
+                strokePaint.color = Color.argb(120, 120, 210, 255)
+                canvas.drawCircle(dotX, dotY, baseR * 0.9f, strokePaint)
+            }
+        }
+
         canvas.restoreToCount(saveCount)
     }
 

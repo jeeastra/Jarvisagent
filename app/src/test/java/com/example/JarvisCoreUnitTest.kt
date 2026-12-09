@@ -477,4 +477,235 @@ class JarvisCoreUnitTest {
             tempRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun appControlRegistry_classifiesAndGatesAppsByCheckboxAndCategory() {
+        val waCat = com.example.automation.AppControlRegistry.classifyApp("com.whatsapp", "WhatsApp")
+        assertEquals(com.example.automation.AppControlCategory.MESSAGING, waCat)
+
+        val unknownVideo = com.example.automation.AppControlRegistry.classifyApp("com.custom.streamer", "My Video Player")
+        assertEquals(com.example.automation.AppControlCategory.VIDEO, unknownVideo)
+
+        val unknownPay = com.example.automation.AppControlRegistry.classifyApp("com.local.bankapp", "Smart Bank")
+        assertEquals(com.example.automation.AppControlCategory.FINANCE_PAY, unknownPay)
+
+        val cfg = com.example.data.JarvisRuntimeConfig(
+            allowedControlCategories = setOf(com.example.automation.AppControlCategory.MESSAGING.key),
+            allowedControlPackages = setOf("com.custom.streamer"),
+            blockedControlPackages = setOf("org.telegram.messenger")
+        )
+        assertTrue(
+            com.example.automation.AppControlRegistry.isPackageAllowed(
+                "com.whatsapp",
+                com.example.automation.AppControlCategory.MESSAGING,
+                cfg
+            )
+        )
+        // Blocked per-app package overrides category allowance
+        assertTrue(
+            !com.example.automation.AppControlRegistry.isPackageAllowed(
+                "org.telegram.messenger",
+                com.example.automation.AppControlCategory.MESSAGING,
+                cfg
+            )
+        )
+        // Explicit per-app package allowance works
+        assertTrue(
+            com.example.automation.AppControlRegistry.isPackageAllowed(
+                "com.custom.streamer",
+                com.example.automation.AppControlCategory.VIDEO,
+                cfg
+            )
+        )
+        // Self & neutral system packages remain allowed
+        assertTrue(
+            com.example.automation.AppControlRegistry.isPackageAllowed(
+                "com.example",
+                com.example.automation.AppControlCategory.OTHER,
+                cfg,
+                selfPackageName = "com.example"
+            )
+        )
+
+        val playbook = com.example.automation.AppControlRegistry.buildAgentPlaybookPrompt(
+            packageName = "com.whatsapp",
+            appLabel = "WhatsApp",
+            category = com.example.automation.AppControlCategory.MESSAGING
+        )
+        assertTrue(playbook.contains("WhatsApp Playbook"))
+        assertTrue(playbook.contains("App-Type Guide"))
+        assertEquals(
+            setOf("com.whatsapp", "com.spotify.music"),
+            com.example.data.JarvisConfigStore.decodeCsvSet(" com.whatsapp , , com.spotify.music ")
+        )
+
+        val pruned = com.example.automation.AppControlRegistry.pruneMissingPackages(
+            cfg = cfg,
+            currentPackages = setOf("com.whatsapp", "com.custom.streamer")
+        )
+        assertEquals(setOf("com.custom.streamer"), pruned.allowedControlPackages)
+        assertTrue(pruned.blockedControlPackages.isEmpty())
+    }
+
+    @Test
+    fun unreadMessageAndGestureModeIntents_parseAccurately() {
+        assertEquals("whatsapp", com.example.ai.FastIntentRouter.parseUnreadMessagesQuery("whatsapp pe unread messages padho"))
+        assertEquals("", com.example.ai.FastIntentRouter.parseUnreadMessagesQuery("mere unread messages batao"))
+        assertEquals(null, com.example.ai.FastIntentRouter.parseUnreadMessagesQuery("whatsapp pe amit ko message bhejo"))
+
+        val onEn = com.example.ai.FastIntentRouter.parseGestureModeToggle("Enable Gesture Mode")
+        assertTrue(onEn != null && onEn.enabled)
+        val offEn = com.example.ai.FastIntentRouter.parseGestureModeToggle("Disable Gesture Mode")
+        assertTrue(offEn != null && !offEn.enabled)
+        val onHi = com.example.ai.FastIntentRouter.parseGestureModeToggle("hand gesture chalu karo")
+        assertTrue(onHi != null && onHi.enabled)
+        val offHi = com.example.ai.FastIntentRouter.parseGestureModeToggle("gesture band karo")
+        assertTrue(offHi != null && !offHi.enabled)
+
+        assertTrue(com.example.ai.FastIntentRouter.parseInstalledAppsListQuery("mere installed apps batao") is com.example.ai.FastIntentResult.ListInstalledApps)
+        assertTrue(com.example.ai.FastIntentRouter.parseInstalledAppsListQuery("apps ki list dikhao") is com.example.ai.FastIntentResult.ListInstalledApps)
+        assertEquals(null, com.example.ai.FastIntentRouter.parseInstalledAppsListQuery("uninstall whatsapp app"))
+    }
+
+    @Test
+    fun handGestureStateMachine_recognizesAllGesturesAndEnforcesCooldown() {
+        val sm = com.example.gesture.HandGestureStateMachine()
+
+        // 1. Open Palm held for < 800ms -> null, then >= 800ms -> OpenPalmWake
+        val palm = syntheticOpenPalmLandmarks()
+        val p1 = sm.processLandmarks(palm, nowMs = 100L)
+        assertTrue(p1.first && p1.second == null)
+        val p2 = sm.processLandmarks(palm, nowMs = 899L)
+        assertEquals(null, p2.second)
+        val p3 = sm.processLandmarks(palm, nowMs = 950L)
+        assertEquals(com.example.gesture.TouchlessGestureAction.OpenPalmWake, p3.second)
+
+        // Cooldown of 1200ms (until 2150ms) blocks immediate Closed Fist
+        val fist = syntheticClosedFistLandmarks()
+        val duringCooldown = sm.processLandmarks(fist, nowMs = 1800L)
+        assertTrue(duringCooldown.first && duringCooldown.second == null)
+
+        // 2. Closed Fist held 800ms after cooldown -> ClosedFistSleepHome
+        assertEquals(null, sm.processLandmarks(fist, nowMs = 2200L).second)
+        val fistFired = sm.processLandmarks(fist, nowMs = 3050L)
+        assertEquals(com.example.gesture.TouchlessGestureAction.ClosedFistSleepHome, fistFired.second)
+
+        // 3. Swipe Left & Swipe Right within 400ms
+        val swipeStart = syntheticPointingLandmarks(indexTipX = 0.72f, indexTipY = 0.30f)
+        val swipeLeftEnd = syntheticPointingLandmarks(indexTipX = 0.42f, indexTipY = 0.30f)
+        assertEquals(null, sm.processLandmarks(swipeStart, nowMs = 5000L).second)
+        val leftFired = sm.processLandmarks(swipeLeftEnd, nowMs = 5250L)
+        assertEquals(com.example.gesture.TouchlessGestureAction.SwipeLeftBack, leftFired.second)
+
+        val swipeRightStart = syntheticPointingLandmarks(indexTipX = 0.35f, indexTipY = 0.30f)
+        val swipeRightEnd = syntheticPointingLandmarks(indexTipX = 0.65f, indexTipY = 0.30f)
+        assertEquals(null, sm.processLandmarks(swipeRightStart, nowMs = 7000L).second)
+        val rightFired = sm.processLandmarks(swipeRightEnd, nowMs = 7200L)
+        assertEquals(com.example.gesture.TouchlessGestureAction.SwipeRightRecents, rightFired.second)
+
+        // 4. Swipe Up & Swipe Down within 400ms
+        val swipeUpStart = syntheticPointingLandmarks(indexTipX = 0.50f, indexTipY = 0.45f)
+        val swipeUpEnd = syntheticPointingLandmarks(indexTipX = 0.50f, indexTipY = 0.18f)
+        assertEquals(null, sm.processLandmarks(swipeUpStart, nowMs = 9000L).second)
+        val upFired = sm.processLandmarks(swipeUpEnd, nowMs = 9200L)
+        assertEquals(com.example.gesture.TouchlessGestureAction.SwipeUpScroll, upFired.second)
+
+        val swipeDownStart = syntheticPointingLandmarks(indexTipX = 0.50f, indexTipY = 0.22f)
+        val swipeDownEnd = syntheticPointingLandmarks(indexTipX = 0.50f, indexTipY = 0.50f)
+        assertEquals(null, sm.processLandmarks(swipeDownStart, nowMs = 11000L).second)
+        val downFired = sm.processLandmarks(swipeDownEnd, nowMs = 11200L)
+        assertEquals(com.example.gesture.TouchlessGestureAction.SwipeDownScroll, downFired.second)
+
+        // 5. Pinch confirmed across 2 frames -> PinchTapOrMedia with mapped cursor
+        val pinch = syntheticPinchLandmarks(cursorX = 0.60f, cursorY = 0.40f)
+        assertEquals(null, sm.processLandmarks(pinch, nowMs = 13000L).second)
+        val pinchFired = sm.processLandmarks(pinch, nowMs = 13080L).second
+        assertTrue(pinchFired is com.example.gesture.TouchlessGestureAction.PinchTapOrMedia)
+        val tap = pinchFired as com.example.gesture.TouchlessGestureAction.PinchTapOrMedia
+        assertTrue(kotlin.math.abs(tap.cursorX - 0.60f) < 0.02f)
+        assertTrue(kotlin.math.abs(tap.cursorY - 0.40f) < 0.02f)
+    }
+
+    private fun syntheticOpenPalmLandmarks(): List<com.example.gesture.LandmarkPoint> {
+        val lm = MutableList(21) { com.example.gesture.LandmarkPoint(0.5f, 0.8f) }
+        lm[0] = com.example.gesture.LandmarkPoint(0.50f, 0.85f)
+        // Thumb (extended outward left)
+        lm[1] = com.example.gesture.LandmarkPoint(0.42f, 0.78f)
+        lm[2] = com.example.gesture.LandmarkPoint(0.36f, 0.70f)
+        lm[3] = com.example.gesture.LandmarkPoint(0.31f, 0.62f)
+        lm[4] = com.example.gesture.LandmarkPoint(0.25f, 0.55f)
+        // Index
+        lm[5] = com.example.gesture.LandmarkPoint(0.42f, 0.62f)
+        lm[6] = com.example.gesture.LandmarkPoint(0.41f, 0.48f)
+        lm[7] = com.example.gesture.LandmarkPoint(0.40f, 0.36f)
+        lm[8] = com.example.gesture.LandmarkPoint(0.40f, 0.25f)
+        // Middle
+        lm[9] = com.example.gesture.LandmarkPoint(0.50f, 0.60f)
+        lm[10] = com.example.gesture.LandmarkPoint(0.50f, 0.45f)
+        lm[11] = com.example.gesture.LandmarkPoint(0.50f, 0.32f)
+        lm[12] = com.example.gesture.LandmarkPoint(0.50f, 0.20f)
+        // Ring
+        lm[13] = com.example.gesture.LandmarkPoint(0.58f, 0.62f)
+        lm[14] = com.example.gesture.LandmarkPoint(0.59f, 0.48f)
+        lm[15] = com.example.gesture.LandmarkPoint(0.60f, 0.36f)
+        lm[16] = com.example.gesture.LandmarkPoint(0.61f, 0.25f)
+        // Pinky
+        lm[17] = com.example.gesture.LandmarkPoint(0.66f, 0.66f)
+        lm[18] = com.example.gesture.LandmarkPoint(0.68f, 0.54f)
+        lm[19] = com.example.gesture.LandmarkPoint(0.70f, 0.44f)
+        lm[20] = com.example.gesture.LandmarkPoint(0.72f, 0.34f)
+        return lm
+    }
+
+    private fun syntheticClosedFistLandmarks(): List<com.example.gesture.LandmarkPoint> {
+        val lm = MutableList(21) { com.example.gesture.LandmarkPoint(0.5f, 0.7f) }
+        lm[0] = com.example.gesture.LandmarkPoint(0.50f, 0.85f)
+        // Thumb folded inward near index MCP
+        lm[1] = com.example.gesture.LandmarkPoint(0.45f, 0.78f)
+        lm[2] = com.example.gesture.LandmarkPoint(0.44f, 0.72f)
+        lm[3] = com.example.gesture.LandmarkPoint(0.46f, 0.68f)
+        lm[4] = com.example.gesture.LandmarkPoint(0.48f, 0.66f)
+        // Curled fingers (tip distance <= pip distance)
+        lm[5] = com.example.gesture.LandmarkPoint(0.44f, 0.63f)
+        lm[6] = com.example.gesture.LandmarkPoint(0.44f, 0.55f)
+        lm[7] = com.example.gesture.LandmarkPoint(0.44f, 0.62f)
+        lm[8] = com.example.gesture.LandmarkPoint(0.44f, 0.70f)
+
+        lm[9] = com.example.gesture.LandmarkPoint(0.50f, 0.62f)
+        lm[10] = com.example.gesture.LandmarkPoint(0.50f, 0.54f)
+        lm[11] = com.example.gesture.LandmarkPoint(0.50f, 0.62f)
+        lm[12] = com.example.gesture.LandmarkPoint(0.50f, 0.70f)
+
+        lm[13] = com.example.gesture.LandmarkPoint(0.56f, 0.63f)
+        lm[14] = com.example.gesture.LandmarkPoint(0.56f, 0.55f)
+        lm[15] = com.example.gesture.LandmarkPoint(0.56f, 0.63f)
+        lm[16] = com.example.gesture.LandmarkPoint(0.56f, 0.71f)
+
+        lm[17] = com.example.gesture.LandmarkPoint(0.62f, 0.66f)
+        lm[18] = com.example.gesture.LandmarkPoint(0.62f, 0.58f)
+        lm[19] = com.example.gesture.LandmarkPoint(0.62f, 0.65f)
+        lm[20] = com.example.gesture.LandmarkPoint(0.62f, 0.72f)
+        return lm
+    }
+
+    private fun syntheticPointingLandmarks(indexTipX: Float, indexTipY: Float): List<com.example.gesture.LandmarkPoint> {
+        val dx = indexTipX - 0.50f
+        val dy = indexTipY - 0.25f
+        val lm = syntheticClosedFistLandmarks().map { p ->
+            com.example.gesture.LandmarkPoint(p.x + dx, p.y + dy, p.z)
+        }.toMutableList()
+        lm[5] = com.example.gesture.LandmarkPoint(indexTipX, 0.65f + dy)
+        lm[6] = com.example.gesture.LandmarkPoint(indexTipX, 0.50f + dy)
+        lm[7] = com.example.gesture.LandmarkPoint(indexTipX, 0.37f + dy)
+        lm[8] = com.example.gesture.LandmarkPoint(indexTipX, indexTipY)
+        return lm
+    }
+
+    private fun syntheticPinchLandmarks(cursorX: Float, cursorY: Float): List<com.example.gesture.LandmarkPoint> {
+        val lm = syntheticOpenPalmLandmarks().toMutableList()
+        lm[4] = com.example.gesture.LandmarkPoint(cursorX - 0.005f, cursorY)
+        lm[8] = com.example.gesture.LandmarkPoint(cursorX + 0.005f, cursorY)
+        return lm
+    }
 }
+

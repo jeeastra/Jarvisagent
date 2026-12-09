@@ -205,7 +205,10 @@ data class OrbSnapshot(
     val handGesture: HandGesture = HandGesture.NONE,
     val handNumber: Int = 0,
     val creatureMotion: CreatureMotion = CreatureMotion.NONE,
-    val actionExpiresAtMs: Long = 0L
+    val actionExpiresAtMs: Long = 0L,
+    val gestureModeActive: Boolean = false,
+    val handDetected: Boolean = false,
+    val lastHandGestureAction: String = ""
 )
 
 object OrbStateBus {
@@ -351,6 +354,16 @@ object OrbStateBus {
 
     fun setAudioLevel(level: Float) {
         latestAudioLevel = level.coerceIn(0f, 1f)
+    }
+
+    fun setGestureModeStatus(enabled: Boolean, handDetected: Boolean, lastAction: String? = null) {
+        _state.update { cur ->
+            cur.copy(
+                gestureModeActive = enabled,
+                handDetected = enabled && handDetected,
+                lastHandGestureAction = lastAction ?: if (!enabled) "" else cur.lastHandGestureAction
+            )
+        }
     }
 
     fun setTranscript(text: String) {

@@ -3,6 +3,7 @@ package com.example.automation
 import android.content.Context
 import com.example.accessibility.JarvisAccess
 import com.example.ai.AiRouter
+import com.example.data.JarvisRuntimeConfig
 import com.example.orb.JarvisRunState
 import com.example.orb.OrbStateBus
 import com.example.orb.SituationMood
@@ -27,11 +28,30 @@ class PhoneAgentLoop(
         goal: String,
         maxSteps: Int = 14,
         learnedRules: List<String> = emptyList(),
+        runtimeConfig: JarvisRuntimeConfig = JarvisRuntimeConfig(),
+        installedApps: List<InstalledControlApp> = emptyList(),
         onStepNote: (String) -> Unit,
-        onNeedsRiskConfirmation: suspend (String) -> Boolean
+        onNeedsRiskConfirmation: suspend (String) -> Boolean,
+        onAppControlBlocked: (String, String, AppControlCategory) -> Unit = { _, _, _ -> }
     ): String = withContext(Dispatchers.IO) {
-        val access = JarvisAccess.instance
+        val access = JarvisAccess.ensureConnected(context)
             ?: return@withContext JarvisAccess.diagnoseUnavailable(context)
+
+        val appsCatalog = installedApps.ifEmpty { AppControlRegistry.loadInstalledLaunchableApps(context) }
+
+        // Pre-flight check if user goal explicitly targets a specific app that is unchecked in App Control
+        val goalTargetApp = AppControlRegistry.detectTargetAppInCommand(goal, appsCatalog)
+        if (goalTargetApp != null && !AppControlRegistry.isPackageAllowed(
+                packageName = goalTargetApp.packageName,
+                category = goalTargetApp.category,
+                cfg = runtimeConfig,
+                selfPackageName = context.packageName
+            )
+        ) {
+            onAppControlBlocked(goalTargetApp.label, goalTargetApp.packageName, goalTargetApp.category)
+            OrbStateBus.setSituation(SituationMood.CAUTION, detail = "Check ${goalTargetApp.label} in App Control")
+            return@withContext "${goalTargetApp.label} (${goalTargetApp.category.title}) अभी App Control checklist में checked नहीं है। मैंने App Control list खोल दी है — वहाँ '${goalTargetApp.label}' या '${goalTargetApp.category.title}' check कर दें, फिर मैं इसे control करूँगा।"
+        }
 
         val quietSteps = learnedRules.any { r ->
             val l = r.lowercase()
@@ -52,6 +72,30 @@ class PhoneAgentLoop(
                 val screen = access.refreshScreenTree()
                 if (screen.appLabel.isNotBlank()) lastScreenLabel = screen.appLabel
                 val inSelfApp = screen.packageName == access.packageName
+
+                // Enforce per-app / per-category checkbox consent on third-party foreground apps
+                val foregroundProfile = if (!inSelfApp && screen.packageName.isNotBlank() && !JarvisAccess.isSystemNeutralPackage(screen.packageName)) {
+                    val resolved = AppControlRegistry.resolveAppForPackage(context, screen.packageName, appsCatalog)
+                    val allowed = AppControlRegistry.isPackageAllowed(
+                        packageName = resolved.packageName,
+                        category = resolved.category,
+                        cfg = runtimeConfig,
+                        selfPackageName = context.packageName
+                    )
+                    if (!allowed && goalTargetApp == null && succeededActionCount > 0) {
+                        onAppControlBlocked(resolved.label, resolved.packageName, resolved.category)
+                        OrbStateBus.setSituation(SituationMood.CAUTION, detail = "Check ${resolved.label}")
+                        return@withContext "${resolved.label} (${resolved.category.title}) अभी App Control में checked नहीं है। इसे या इसके app type को check करने के बाद बोलें।"
+                    }
+                    if (allowed) {
+                        AppControlRegistry.buildAgentPlaybookPrompt(resolved.packageName, resolved.label, resolved.category)
+                    } else ""
+                } else ""
+
+                val targetHintProfile = if (foregroundProfile.isBlank() && goalTargetApp != null) {
+                    AppControlRegistry.buildAgentPlaybookPrompt(goalTargetApp.packageName, goalTargetApp.label, goalTargetApp.category)
+                } else ""
+
                 val sparseInteractiveTree = !screen.isHomeScreen &&
                     !inSelfApp &&
                     screen.nodes.count { it.clickable || it.editable } <= 3
@@ -71,6 +115,11 @@ class PhoneAgentLoop(
                 val prompt = buildString {
                     appendLine("You are SAIM Phone Control Agent. Execute ONE next UI step as strict JSON.")
                     appendLine("Goal: $goal")
+                    if (foregroundProfile.isNotBlank()) {
+                        appendLine(foregroundProfile)
+                    } else if (targetHintProfile.isNotBlank()) {
+                        appendLine(targetHintProfile)
+                    }
                     if (learnedRules.isNotEmpty()) {
                         appendLine("USER-TAUGHT RULES (MUST OBEY):")
                         learnedRules.take(8).forEachIndexed { idx, r ->
@@ -92,7 +141,7 @@ class PhoneAgentLoop(
                     }
                     appendLine()
                     appendLine("STRICT RULES:")
-                    appendLine("1. NEVER return action='done' unless you actually observed the goal completed on screen.")
+                    appendLine("1. NEVER return action='done' unless you actually observed the goal completed on screen (or read the requested messages/info on screen in 'say').")
                     appendLine("2. NEVER pretend an action succeeded if previous step shows FAILED or no screen change.")
                     appendLine("3. Check 'chk=ON'/'chk=OFF' BEFORE toggling any Switch/CheckBox! If it is already in the desired state (e.g. already chk=ON when user asked ON), do NOT toggle it again.")
                     appendLine("4. Typing rule: for in-app live search bars (WhatsApp, Instagram, Telegram, Contacts, Settings), use submit=false because results filter live as you type; use submit=true only for web browsers or YouTube search. Look at 'f' (focused) and '[typed=...]' — if the query is ALREADY typed inside the box, do NOT type it again or close search; tap the matching result row!")
@@ -130,7 +179,7 @@ class PhoneAgentLoop(
 
                 when (action) {
                     "done" -> {
-                        if (succeededActionCount == 0) {
+                        if (succeededActionCount == 0 && !goal.contains("padh", true) && !goal.contains("read", true)) {
                             rejectedEarlyDoneCount++
                             if (rejectedEarlyDoneCount >= 2) {
                                 OrbStateBus.setSituation(SituationMood.CAUTION, detail = "No action run")
@@ -154,6 +203,18 @@ class PhoneAgentLoop(
                     }
                     "open_app" -> {
                         val appTarget = text.ifBlank { goal }
+                        val resolvedOpenApp = AppControlRegistry.detectTargetAppInCommand(appTarget, appsCatalog)
+                        if (resolvedOpenApp != null && !AppControlRegistry.isPackageAllowed(
+                                packageName = resolvedOpenApp.packageName,
+                                category = resolvedOpenApp.category,
+                                cfg = runtimeConfig,
+                                selfPackageName = context.packageName
+                            )
+                        ) {
+                            onAppControlBlocked(resolvedOpenApp.label, resolvedOpenApp.packageName, resolvedOpenApp.category)
+                            OrbStateBus.setSituation(SituationMood.CAUTION, detail = "Check ${resolvedOpenApp.label}")
+                            return@withContext "${resolvedOpenApp.label} (${resolvedOpenApp.category.title}) अभी App Control checklist में checked नहीं है। वहाँ check करने के बाद बोलें!"
+                        }
                         val resolvedPkg = JarvisAccess.resolveKnownPackage(appTarget)
                         val alreadyInTargetApp = !screen.isHomeScreen && screen.packageName.isNotBlank() && (
                             (resolvedPkg != null && screen.packageName == resolvedPkg) ||

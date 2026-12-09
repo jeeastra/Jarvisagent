@@ -65,7 +65,11 @@ data class JarvisRuntimeConfig(
     val speakerGuardEnabled: Boolean = true,
     val ownerVoiceEnrolled: Boolean = false,
     val ownerVoiceThreshold: Float = 0.78f,
-    val guestPermissionGranted: Boolean = false
+    val guestPermissionGranted: Boolean = false,
+    val allowedControlPackages: Set<String> = emptySet(),
+    val allowedControlCategories: Set<String> = emptySet(),
+    val blockedControlPackages: Set<String> = emptySet(),
+    val gestureModeEnabled: Boolean = false
 )
 
 data class JarvisSecrets(
@@ -142,6 +146,10 @@ class JarvisConfigStore(context: Context) {
         val OWNER_VOICE_ENROLLED = booleanPreferencesKey("owner_voice_enrolled")
         val OWNER_VOICE_THRESHOLD = floatPreferencesKey("owner_voice_threshold")
         val GUEST_PERMISSION_GRANTED = booleanPreferencesKey("guest_permission_granted")
+        val ALLOWED_CONTROL_PACKAGES = stringPreferencesKey("allowed_control_packages")
+        val ALLOWED_CONTROL_CATEGORIES = stringPreferencesKey("allowed_control_categories")
+        val BLOCKED_CONTROL_PACKAGES = stringPreferencesKey("blocked_control_packages")
+        val GESTURE_MODE_ENABLED = booleanPreferencesKey("gesture_mode_enabled")
     }
 
     val configFlow: Flow<JarvisRuntimeConfig> = appContext.jarvisDataStore.data
@@ -203,7 +211,11 @@ class JarvisConfigStore(context: Context) {
             speakerGuardEnabled = p[Keys.SPEAKER_GUARD_ENABLED] ?: true,
             ownerVoiceEnrolled = p[Keys.OWNER_VOICE_ENROLLED] ?: false,
             ownerVoiceThreshold = p[Keys.OWNER_VOICE_THRESHOLD] ?: 0.78f,
-            guestPermissionGranted = p[Keys.GUEST_PERMISSION_GRANTED] ?: false
+            guestPermissionGranted = p[Keys.GUEST_PERMISSION_GRANTED] ?: false,
+            allowedControlPackages = decodeCsvSet(p[Keys.ALLOWED_CONTROL_PACKAGES]),
+            allowedControlCategories = decodeCsvSet(p[Keys.ALLOWED_CONTROL_CATEGORIES]),
+            blockedControlPackages = decodeCsvSet(p[Keys.BLOCKED_CONTROL_PACKAGES]),
+            gestureModeEnabled = p[Keys.GESTURE_MODE_ENABLED] ?: false
         )
     }
 
@@ -263,6 +275,10 @@ class JarvisConfigStore(context: Context) {
             p[Keys.OWNER_VOICE_ENROLLED] = updated.ownerVoiceEnrolled
             p[Keys.OWNER_VOICE_THRESHOLD] = updated.ownerVoiceThreshold
             p[Keys.GUEST_PERMISSION_GRANTED] = updated.guestPermissionGranted
+            p[Keys.ALLOWED_CONTROL_PACKAGES] = updated.allowedControlPackages.joinToString(",")
+            p[Keys.ALLOWED_CONTROL_CATEGORIES] = updated.allowedControlCategories.joinToString(",")
+            p[Keys.BLOCKED_CONTROL_PACKAGES] = updated.blockedControlPackages.joinToString(",")
+            p[Keys.GESTURE_MODE_ENABLED] = updated.gestureModeEnabled
         }
         syncFilesDirJson(updated)
     }
@@ -328,6 +344,13 @@ class JarvisConfigStore(context: Context) {
     }
 
     companion object {
+        fun decodeCsvSet(raw: String?): Set<String> =
+            raw.orEmpty()
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .toSet()
+
         fun sanitizeBundledSecret(raw: String?): String {
             val trimmed = raw?.trim().orEmpty()
             if (trimmed.isBlank()) return ""

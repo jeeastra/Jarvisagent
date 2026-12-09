@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
@@ -71,6 +72,9 @@ fun TrainAndMonitorScreen(
     onDeleteTask: (Long) -> Unit,
     onAddTrigger: (String, String, String) -> Unit,
     onToggleTrigger: (Long, Boolean) -> Unit,
+    allowedControlAppsCount: Int = 0,
+    totalInstalledAppsCount: Int = 0,
+    onOpenAppControl: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var taskNameInput by remember { mutableStateOf("") }
@@ -85,6 +89,51 @@ fun TrainAndMonitorScreen(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // 0. Per-App & Category Control Permissions (Zero-typing Checkboxes)
+        item {
+            Card(
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = JarvisSurface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Apps,
+                            contentDescription = "App Control Permissions",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "PHONE CONTROL APPS ($allowedControlAppsCount / $totalInstalledAppsCount)",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = JarvisTextPrimary
+                        )
+                    }
+                    Text(
+                        text = "Phone control ko har app aur app-category ke hisab se set karein. Bina kuch type kiye sirf checkboxes tick karke SAIM ko permission dein.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = JarvisTextMuted
+                    )
+                    Button(
+                        onClick = onOpenAppControl,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("train_open_app_control_button"),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = JarvisBackground
+                        )
+                    ) {
+                        Text("SELECT APPS & TYPES (CHECKBOXES)", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+        }
+
         // 1. Teach-by-Watching Task Trainer Card
         item {
             Card(

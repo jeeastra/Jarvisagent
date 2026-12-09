@@ -70,11 +70,13 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.accessibility.JarvisAccess
 import com.example.ai.ModelDiscoveryReport
+import com.example.automation.AppControlRegistry
 import com.example.data.ActivityLogEntity
 import com.example.data.JarvisConfigStore
 import com.example.data.JarvisRuntimeConfig
 import com.example.data.JarvisSecrets
 import com.example.data.MemoryFactEntity
+import com.example.gesture.GestureService
 import com.example.orb.OverlaySettings
 import com.example.ui.theme.JarvisBackground
 import com.example.ui.theme.JarvisDanger
@@ -237,6 +239,59 @@ fun SettingsScreen(
 
                     Text("Opacity: ${(overlay.opacity * 100).toInt()}%", style = MaterialTheme.typography.bodySmall, color = JarvisTextMuted)
                     Slider(value = overlay.opacity, onValueChange = { o -> viewModel.updateOverlay { it.copy(opacity = o) } }, valueRange = 0.2f..1.0f)
+                }
+            }
+
+            // 1b. App Control Checkboxes & Touchless Hand Gesture Control
+            item {
+                val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
+                val orbState by viewModel.orbState.collectAsStateWithLifecycle()
+                val allowedCount = remember(installedApps, config) {
+                    installedApps.count {
+                        AppControlRegistry.isPackageAllowed(it.packageName, it.category, config, context.packageName)
+                    }
+                }
+                SettingsCard("PHONE CONTROL & HAND GESTURES") {
+                    OutlinedButton(
+                        onClick = { viewModel.openAppControlSheet() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("settings_open_app_control_button")
+                    ) {
+                        Text(
+                            text = "APP & CATEGORY CHECKBOXES ($allowedCount/${installedApps.size})",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "Touchless Hand Gesture Mode",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = JarvisTextPrimary
+                            )
+                            Text(
+                                text = if (orbState.handDetected) {
+                                    "Hand detected! Palm=Wake • Fist=Mute/Home • Swipe=Nav/Scroll • Pinch=Tap"
+                                } else {
+                                    "Front camera MediaPipe tracking (uses battery only when enabled)"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (orbState.handDetected) JarvisSuccess else JarvisTextMuted
+                            )
+                        }
+                        Switch(
+                            checked = config.gestureModeEnabled || GestureService.isRunning,
+                            onCheckedChange = { enable -> viewModel.toggleGestureMode(enable) },
+                            modifier = Modifier.testTag("gesture_mode_switch")
+                        )
+                    }
                 }
             }
 
@@ -683,8 +738,9 @@ fun SettingsScreen(
                     isPermGranted(Manifest.permission.BLUETOOTH_CONNECT)
                 } else true
 
+                val hasCamera = isPermGranted(Manifest.permission.CAMERA)
                 val hasOverlay = Settings.canDrawOverlays(context)
-                val hasAccess = JarvisAccess.instance != null || isAccessibilityEnabledInSettings(context)
+                val hasAccess = JarvisAccess.instance != null || JarvisAccess.isEnabledInSystemSettings(context)
                 val hasUsage = viewModel.monitorManager.hasUsageStatsPermission()
                 val hasWriteSettings = Settings.System.canWrite(context)
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -698,6 +754,7 @@ fun SettingsScreen(
 
                 val allRuntimePerms = buildList {
                     add(Manifest.permission.RECORD_AUDIO)
+                    add(Manifest.permission.CAMERA)
                     add(Manifest.permission.CALL_PHONE)
                     add(Manifest.permission.SEND_SMS)
                     add(Manifest.permission.RECEIVE_SMS)
@@ -739,6 +796,9 @@ fun SettingsScreen(
 
                     PermissionCheckRow("Microphone (Voice & Wake)", hasMic) {
                         runtimePermLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                    }
+                    PermissionCheckRow("Camera (Touchless Hand Gestures)", hasCamera) {
+                        runtimePermLauncher.launch(arrayOf(Manifest.permission.CAMERA))
                     }
                     PermissionCheckRow("Phone & Call Log", hasPhoneCall) {
                         runtimePermLauncher.launch(arrayOf(Manifest.permission.CALL_PHONE, Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG))
@@ -911,24 +971,6 @@ private fun PermissionCheckRow(
         OutlinedButton(onClick = onGrant, modifier = Modifier.height(36.dp)) {
             Text(if (granted) "OK" else "GRANT", style = MaterialTheme.typography.labelSmall)
         }
-    }
-}
-
-private fun isAccessibilityEnabledInSettings(context: Context): Boolean {
-    return try {
-        val enabled = Settings.Secure.getInt(
-            context.contentResolver,
-            Settings.Secure.ACCESSIBILITY_ENABLED,
-            0
-        ) == 1
-        if (!enabled) return false
-        val services = Settings.Secure.getString(
-            context.contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-        ).orEmpty()
-        services.contains(context.packageName, ignoreCase = true)
-    } catch (_: Exception) {
-        false
     }
 }
 

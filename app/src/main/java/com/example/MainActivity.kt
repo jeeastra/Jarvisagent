@@ -63,8 +63,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.configureAppCheck
+import com.example.automation.AppControlRegistry
 import com.example.data.JarvisConfigStore
 import com.example.service.JarvisService
+import com.example.ui.AppControlSheetScreen
 import com.example.ui.ChatScreen
 import com.example.ui.CreatorAndToolsScreen
 import com.example.ui.HomeScreen
@@ -148,6 +150,30 @@ fun JarvisRootShell(viewModel: JarvisViewModel) {
             micPermLauncher.launch(perms)
         }
     }
+
+    val cameraPermLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.onCameraPermissionResult(granted)
+    }
+    val pendingCameraPrompt by viewModel.pendingCameraPermissionPrompt.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(pendingCameraPrompt) {
+        if (pendingCameraPrompt) {
+            viewModel.consumeCameraPermissionPrompt()
+            cameraPermLauncher.launch(android.Manifest.permission.CAMERA)
+        }
+    }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                viewModel.loadInstalledApps()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
 
@@ -155,6 +181,27 @@ fun JarvisRootShell(viewModel: JarvisViewModel) {
     val pendingGuestApproval by viewModel.pendingGuestApproval.collectAsStateWithLifecycle()
     val sosCountdown by viewModel.sosCountdown.collectAsStateWithLifecycle()
     val crashBanner by viewModel.crashLogBanner.collectAsStateWithLifecycle()
+    val showAppControlSheet by viewModel.showAppControlSheet.collectAsStateWithLifecycle()
+    val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
+    val highlightedControlCategory by viewModel.highlightedControlCategory.collectAsStateWithLifecycle()
+    val appControlPromptMessage by viewModel.appControlPromptMessage.collectAsStateWithLifecycle()
+
+    if (showAppControlSheet) {
+        AppControlSheetScreen(
+            installedApps = installedApps,
+            config = config,
+            highlightedCategory = highlightedControlCategory,
+            promptMessage = appControlPromptMessage,
+            onTogglePackage = { pkg, cat -> viewModel.toggleAppControlPackage(pkg, cat) },
+            onToggleCategory = { cat, en -> viewModel.toggleAppControlCategory(cat, en) },
+            onSelectAll = { viewModel.selectAllControlApps() },
+            onClearAll = { viewModel.clearAllControlApps() },
+            onRefreshApps = { viewModel.loadInstalledApps() },
+            onClose = { viewModel.dismissAppControlSheet() },
+            modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
+        )
+        return
+    }
 
     if (showSettings) {
         val secrets by viewModel.secrets.collectAsStateWithLifecycle()
@@ -343,7 +390,11 @@ fun JarvisRootShell(viewModel: JarvisViewModel) {
                                 },
                                 onStartTraining = { viewModel.startWatchAndLearnTraining("") },
                                 onStopTraining = { viewModel.stopAndSaveTraining("", "") },
-                                onRevokeGuest = { viewModel.revokeGuestPermission() }
+                                onRevokeGuest = { viewModel.revokeGuestPermission() },
+                                onToggleGestureMode = {
+                                    val nextEnable = !(config.gestureModeEnabled || com.example.gesture.GestureService.isRunning)
+                                    viewModel.toggleGestureMode(nextEnable)
+                                }
                             )
                         }
                         1 -> {
@@ -361,6 +412,11 @@ fun JarvisRootShell(viewModel: JarvisViewModel) {
                             val liveScreen by viewModel.liveScreen.collectAsStateWithLifecycle()
                             val phoneHealth by viewModel.phoneHealth.collectAsStateWithLifecycle()
                             val triggers by viewModel.triggers.collectAsStateWithLifecycle()
+                            val allowedCount = remember(installedApps, config) {
+                                installedApps.count {
+                                    AppControlRegistry.isPackageAllowed(it.packageName, it.category, config, context.packageName)
+                                }
+                            }
                             TrainAndMonitorScreen(
                                 isTraining = isTraining,
                                 recordedSteps = recordedSteps,
@@ -374,7 +430,10 @@ fun JarvisRootShell(viewModel: JarvisViewModel) {
                                 onReplayTask = { viewModel.replayTrainedTask(it) },
                                 onDeleteTask = { viewModel.deleteTrainedTask(it) },
                                 onAddTrigger = { ev, match, say -> viewModel.addTriggerRule(ev, match, say) },
-                                onToggleTrigger = { id, en -> viewModel.toggleTriggerRule(id, en) }
+                                onToggleTrigger = { id, en -> viewModel.toggleTriggerRule(id, en) },
+                                allowedControlAppsCount = allowedCount,
+                                totalInstalledAppsCount = installedApps.size,
+                                onOpenAppControl = { viewModel.openAppControlSheet() }
                             )
                         }
                         else -> {

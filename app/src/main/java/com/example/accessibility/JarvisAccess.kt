@@ -1,6 +1,7 @@
 package com.example.accessibility
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -19,6 +20,7 @@ import android.provider.Settings
 import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import com.example.automation.RecordedStep
@@ -748,6 +750,13 @@ class JarvisAccess : AccessibilityService() {
         }
     }
 
+    suspend fun launchAppByPackageOrQuery(appLabel: String, packageName: String): Boolean {
+        if (packageName.isNotBlank() && tryLaunchAndWaitForForeground(packageName)) {
+            return true
+        }
+        return launchAppWithFallback(appLabel.ifBlank { packageName })
+    }
+
     suspend fun launchAppWithFallback(appQuery: String): Boolean {
         wakeScreenIfNeeded()
         val queryLower = appQuery.lowercase().trim()
@@ -864,14 +873,7 @@ class JarvisAccess : AccessibilityService() {
         return resolved
     }
 
-    private fun isLauncherPackage(pkg: String): Boolean {
-        if (pkg.isBlank()) return false
-        return pkg.contains("launcher", ignoreCase = true) ||
-            pkg == "com.google.android.apps.nexuslauncher" ||
-            pkg == "com.sec.android.app.launcher" ||
-            pkg == "com.miui.home" ||
-            pkg == "com.oneplus.launcher"
-    }
+    private fun isLauncherPackage(pkg: String): Boolean = Companion.isLauncherPackagePublic(pkg)
 
     companion object {
         @Volatile
@@ -886,28 +888,70 @@ class JarvisAccess : AccessibilityService() {
         private val _liveState = MutableStateFlow(LiveScreenState())
         val liveState: StateFlow<LiveScreenState> = _liveState.asStateFlow()
 
+        fun isLauncherPackagePublic(pkg: String): Boolean {
+            if (pkg.isBlank()) return false
+            return pkg.contains("launcher", ignoreCase = true) ||
+                pkg == "com.google.android.apps.nexuslauncher" ||
+                pkg == "com.sec.android.app.launcher" ||
+                pkg == "com.miui.home" ||
+                pkg == "com.oneplus.launcher"
+        }
+
+        fun isSystemNeutralPackage(pkg: String): Boolean {
+            if (pkg.isBlank()) return true
+            return isLauncherPackagePublic(pkg) ||
+                pkg == "com.android.systemui" ||
+                pkg == "android" ||
+                pkg.contains("permissioncontroller", ignoreCase = true) ||
+                pkg.contains("packageinstaller", ignoreCase = true) ||
+                pkg.contains("inputmethod", ignoreCase = true)
+        }
+
         fun isEnabledInSystemSettings(context: Context): Boolean {
+            val amHit = runCatching {
+                val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+                val list = am?.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+                    .orEmpty()
+                list.any { info ->
+                    val svcPkg = info.resolveInfo?.serviceInfo?.packageName
+                    svcPkg == context.packageName || info.id.contains(context.packageName, ignoreCase = true)
+                }
+            }.getOrDefault(false)
+            if (amHit) return true
+
             return try {
+                val services = Settings.Secure.getString(
+                    context.contentResolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                ).orEmpty()
+                if (services.isBlank()) return false
                 val enabled = Settings.Secure.getInt(
                     context.contentResolver,
                     Settings.Secure.ACCESSIBILITY_ENABLED,
                     0
                 ) == 1
-                if (!enabled) return false
-                val services = Settings.Secure.getString(
-                    context.contentResolver,
-                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-                ).orEmpty()
-                services.contains(context.packageName, ignoreCase = true)
+                enabled && (services.contains("${context.packageName}/", ignoreCase = true) ||
+                    services.contains("JarvisAccess", ignoreCase = true))
             } catch (_: Exception) {
                 false
             }
         }
 
+        suspend fun ensureConnected(context: Context, maxWaitMs: Long = 650L): JarvisAccess? {
+            instance?.let { return it }
+            if (!isEnabledInSystemSettings(context)) return null
+            val steps = (maxWaitMs / 100L).toInt().coerceIn(1, 10)
+            repeat(steps) {
+                delay(100L)
+                instance?.let { return it }
+            }
+            return instance
+        }
+
         fun diagnoseUnavailable(context: Context): String {
             if (instance != null) return ""
             return if (isEnabledInSystemSettings(context)) {
-                "SAIM Accessibility Settings में ON है, लेकिन Android ने service को अस्थायी रूप से disconnect कर दिया है। Settings -> Accessibility -> SAIM को एक बार OFF करके फिर ON करें।"
+                "SAIM Accessibility Settings में ON है, लेकिन Android ने service को अस्थायी रूप से disconnect किया हुआ है। Settings -> Accessibility -> SAIM को एक बार OFF करके फिर ON करें।"
             } else {
                 "SAIM Accessibility अभी चालू नहीं है। पहले Settings में जाकर SAIM Accessibility ऑन करें।"
             }

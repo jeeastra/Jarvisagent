@@ -1,12 +1,15 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
 import android.provider.Settings
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.accessibility.JarvisAccess
@@ -15,6 +18,9 @@ import com.example.ai.AiRouter
 import com.example.ai.FastIntentResult
 import com.example.ai.FastIntentRouter
 import com.example.ai.ModelDiscoveryReport
+import com.example.automation.AppControlCategory
+import com.example.automation.AppControlRegistry
+import com.example.automation.InstalledControlApp
 import com.example.automation.PhoneAgentLoop
 import com.example.automation.RecordedStep
 import com.example.automation.TaskTrainingManager
@@ -37,6 +43,7 @@ import com.example.features.ExternalDataTools
 import com.example.features.LocationHelper
 import com.example.features.YouTubeAnalyticsReport
 import com.example.features.YouTubeManager
+import com.example.gesture.GestureService
 import com.example.monitor.PhoneHealthSnapshot
 import com.example.monitor.PhoneMonitorManager
 import com.example.notifications.JarvisNotif
@@ -205,9 +212,82 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val _youtubeCommentsSummary = MutableStateFlow("")
     val youtubeCommentsSummary: StateFlow<String> = _youtubeCommentsSummary.asStateFlow()
 
+    private val _installedApps = MutableStateFlow<List<InstalledControlApp>>(emptyList())
+    val installedApps: StateFlow<List<InstalledControlApp>> = _installedApps.asStateFlow()
+
+    private val _showAppControlSheet = MutableStateFlow(false)
+    val showAppControlSheet: StateFlow<Boolean> = _showAppControlSheet.asStateFlow()
+
+    private val _highlightedControlCategory = MutableStateFlow<AppControlCategory?>(null)
+    val highlightedControlCategory: StateFlow<AppControlCategory?> = _highlightedControlCategory.asStateFlow()
+
+    private val _appControlPromptMessage = MutableStateFlow<String?>(null)
+    val appControlPromptMessage: StateFlow<String?> = _appControlPromptMessage.asStateFlow()
+
+    private val _pendingCameraPermissionPrompt = MutableStateFlow(false)
+    val pendingCameraPermissionPrompt: StateFlow<Boolean> = _pendingCameraPermissionPrompt.asStateFlow()
+
+    private val packageMonitorReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            val pkg = intent.data?.schemeSpecificPart.orEmpty()
+            val replacing = intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)
+            if (replacing && action != Intent.ACTION_PACKAGE_REPLACED) return
+
+            if (action == Intent.ACTION_PACKAGE_REMOVED || action == Intent.ACTION_PACKAGE_FULLY_REMOVED) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    if (pkg.isNotBlank()) {
+                        configStore.updateConfig { cur ->
+                            cur.copy(
+                                allowedControlPackages = cur.allowedControlPackages - pkg,
+                                blockedControlPackages = cur.blockedControlPackages - pkg
+                            )
+                        }
+                        runCatching {
+                            dao.insertActivityLog(
+                                ActivityLogEntity(
+                                    category = "APPS",
+                                    emoji = "",
+                                    summary = "App uninstalled: $pkg"
+                                )
+                            )
+                        }
+                    }
+                    refreshInstalledAppsAndPrune()
+                }
+            } else if (action == Intent.ACTION_PACKAGE_ADDED || action == Intent.ACTION_PACKAGE_REPLACED) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    if (pkg.isNotBlank() && action == Intent.ACTION_PACKAGE_ADDED) {
+                        runCatching {
+                            dao.insertActivityLog(
+                                ActivityLogEntity(
+                                    category = "APPS",
+                                    emoji = "",
+                                    summary = "New app installed: $pkg"
+                                )
+                            )
+                        }
+                    }
+                    refreshInstalledAppsAndPrune()
+                }
+            }
+        }
+    }
+
     init {
         runCatching { voiceOut.prewarmElevenLabs() }
         _crashLogBanner.value = runCatching { configStore.consumeCrashLog() }.getOrNull()
+        runCatching {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_PACKAGE_ADDED)
+                addAction(Intent.ACTION_PACKAGE_REMOVED)
+                addAction(Intent.ACTION_PACKAGE_FULLY_REMOVED)
+                addAction(Intent.ACTION_PACKAGE_REPLACED)
+                addDataScheme("package")
+            }
+            ContextCompat.registerReceiver(ctx, packageMonitorReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        }
+        loadInstalledApps()
 
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
@@ -265,6 +345,33 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 voiceOut.enqueueSentence(finalAlert)
             }
         }
+        GestureService.onWakeAssistantRequested = {
+            viewModelScope.launch(Dispatchers.Main) {
+                val keepWakeArmed = !manuallyStoppedWake && configStore.getConfig().wakeWordEnabled
+                if (!JarvisService.isRunning) {
+                    runCatching { JarvisService.start(ctx) }
+                }
+                if (hasMicPermission()) {
+                    voiceIn.wakeImmediatelyForCommand(config.value.followUpSeconds, keepWakeArmedAfter = keepWakeArmed)
+                }
+            }
+        }
+        GestureService.onStopAndMuteRequested = {
+            viewModelScope.launch(Dispatchers.Main) {
+                voiceOut.stopSpeaking()
+                val keepWake = !manuallyStoppedWake && configStore.getConfig().wakeWordEnabled
+                if (keepWake) {
+                    voiceIn.endConversationToStandby()
+                } else {
+                    voiceIn.stopAll()
+                }
+            }
+        }
+        GestureService.onStatusMessage = { msg ->
+            viewModelScope.launch {
+                dao.insertActivityLog(ActivityLogEntity(category = "GESTURE", emoji = "", summary = msg))
+            }
+        }
     }
 
     fun dismissCrashBanner() {
@@ -276,6 +383,54 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             ctx,
             android.Manifest.permission.RECORD_AUDIO
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    fun hasCameraPermission(): Boolean =
+        androidx.core.content.ContextCompat.checkSelfPermission(
+            ctx,
+            android.Manifest.permission.CAMERA
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    fun consumeCameraPermissionPrompt() {
+        _pendingCameraPermissionPrompt.value = false
+    }
+
+    fun onCameraPermissionResult(granted: Boolean) {
+        if (granted) {
+            toggleGestureMode(enable = true, speakFeedback = true)
+        } else {
+            viewModelScope.launch {
+                configStore.updateConfig { it.copy(gestureModeEnabled = false) }
+                val msg = "Camera permission deny ki gayi hai — Touchless Hand Gesture control ke liye Camera permission allow karein."
+                OrbStateBus.setSituation(SituationMood.CAUTION, detail = "Camera permission denied")
+                dao.insertChatMessage(ChatMessageEntity(role = "warning", text = msg))
+                voiceOut.enqueueSentence(msg)
+            }
+        }
+    }
+
+    fun toggleGestureMode(enable: Boolean, speakFeedback: Boolean = true) {
+        viewModelScope.launch {
+            if (enable) {
+                if (!hasCameraPermission()) {
+                    _pendingCameraPermissionPrompt.value = true
+                    return@launch
+                }
+                configStore.updateConfig { it.copy(gestureModeEnabled = true) }
+                GestureService.start(ctx)
+                val msg = "Touchless Hand Gesture Mode ON kar diya hai. Open Palm se wake, Fist se mute & home, Swipe se navigation/scroll aur Pinch se tap ya play/pause kar sakte ho."
+                OrbStateBus.setSituation(SituationMood.CAMERA, detail = "Gesture Mode ON")
+                dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
+                if (speakFeedback) voiceOut.enqueueSentence(msg)
+            } else {
+                configStore.updateConfig { it.copy(gestureModeEnabled = false) }
+                GestureService.stop(ctx)
+                val msg = "Touchless Hand Gesture Mode band kar diya hai — battery saving active."
+                OrbStateBus.setSituation(SituationMood.SUCCESS, detail = "Gesture Mode OFF")
+                dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
+                if (speakFeedback) voiceOut.enqueueSentence(msg)
+            }
+        }
+    }
 
     fun onMicPermissionDenied() {
         OrbStateBus.setRunState(JarvisRunState.ERROR, "Mic permission required")
@@ -371,28 +526,144 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun startWatchAndLearnTraining(taskHint: String) {
-        if (JarvisAccess.instance == null) {
-            val msg = "Watch and Learn के लिए पहले Settings में Accessibility ऑन करो, तभी मैं screen देख के सीख पाऊँगा।"
-            OrbStateBus.setSituation(SituationMood.CAUTION, detail = "Enable Accessibility")
-            viewModelScope.launch {
-                dao.insertChatMessage(ChatMessageEntity(role = "warning", text = msg))
-            }
-            voiceOut.enqueueSentence(msg)
-            return
+    fun loadInstalledApps() {
+        viewModelScope.launch(Dispatchers.IO) {
+            refreshInstalledAppsAndPrune()
         }
-        if (android.provider.Settings.canDrawOverlays(ctx)) {
-            updateOverlay { it.copy(enabled = true) }
-            if (!JarvisService.isRunning) {
-                JarvisService.start(ctx)
+    }
+
+    private suspend fun refreshInstalledAppsAndPrune(): List<InstalledControlApp> {
+        val apps = runCatching { AppControlRegistry.loadInstalledLaunchableApps(ctx) }
+            .getOrDefault(_installedApps.value)
+        _installedApps.value = apps
+        if (apps.isNotEmpty()) {
+            val currentPkgs = apps.map { it.packageName }.toSet()
+            val curCfg = configStore.getConfig()
+            val pruned = AppControlRegistry.pruneMissingPackages(curCfg, currentPkgs)
+            if (pruned !== curCfg) {
+                configStore.updateConfig { AppControlRegistry.pruneMissingPackages(it, currentPkgs) }
             }
         }
-        TaskTrainingManager.startTraining(taskHint)
-        val msg = "Train mode ऑन! मैं screen देख रहा हूँ, अब जिस app में जो task सिखाना है वो phone पर करके दिखाओ। ख़त्म होने पर Train mode off या सीख लिया बोलो।"
+        return apps
+    }
+
+    fun openAppControlSheet(highlightCategory: AppControlCategory? = null, reason: String? = null) {
+        _highlightedControlCategory.value = highlightCategory
+        _appControlPromptMessage.value = reason
+        _showAppControlSheet.value = true
+        loadInstalledApps()
+    }
+
+    fun dismissAppControlSheet() {
+        _showAppControlSheet.value = false
+        _highlightedControlCategory.value = null
+        _appControlPromptMessage.value = null
+    }
+
+    fun toggleAppControlPackage(packageName: String, category: AppControlCategory) {
         viewModelScope.launch {
-            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
+            configStore.updateConfig { cur ->
+                val currentlyAllowed = AppControlRegistry.isPackageAllowed(
+                    packageName = packageName,
+                    category = category,
+                    cfg = cur,
+                    selfPackageName = ctx.packageName
+                )
+                if (currentlyAllowed) {
+                    val nextAllowed = cur.allowedControlPackages - packageName
+                    val nextBlocked = if (category.key in cur.allowedControlCategories) {
+                        cur.blockedControlPackages + packageName
+                    } else {
+                        cur.blockedControlPackages
+                    }
+                    cur.copy(
+                        allowedControlPackages = nextAllowed,
+                        blockedControlPackages = nextBlocked
+                    )
+                } else {
+                    val nextBlocked = cur.blockedControlPackages - packageName
+                    val nextAllowed = if (category.key !in cur.allowedControlCategories) {
+                        cur.allowedControlPackages + packageName
+                    } else {
+                        cur.allowedControlPackages
+                    }
+                    cur.copy(
+                        allowedControlPackages = nextAllowed,
+                        blockedControlPackages = nextBlocked
+                    )
+                }
+            }
         }
-        voiceOut.enqueueSentence(msg)
+    }
+
+    fun toggleAppControlCategory(category: AppControlCategory, enabled: Boolean) {
+        viewModelScope.launch {
+            val catPkgs = _installedApps.value
+                .filter { it.category == category }
+                .map { it.packageName }
+                .toSet()
+            configStore.updateConfig { cur ->
+                if (enabled) {
+                    cur.copy(
+                        allowedControlCategories = cur.allowedControlCategories + category.key,
+                        blockedControlPackages = cur.blockedControlPackages - catPkgs
+                    )
+                } else {
+                    cur.copy(
+                        allowedControlCategories = cur.allowedControlCategories - category.key,
+                        allowedControlPackages = cur.allowedControlPackages - catPkgs,
+                        blockedControlPackages = cur.blockedControlPackages - catPkgs
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectAllControlApps() {
+        viewModelScope.launch {
+            configStore.updateConfig { cur ->
+                cur.copy(
+                    allowedControlCategories = AppControlCategory.entries.map { it.key }.toSet(),
+                    allowedControlPackages = emptySet(),
+                    blockedControlPackages = emptySet()
+                )
+            }
+        }
+    }
+
+    fun clearAllControlApps() {
+        viewModelScope.launch {
+            configStore.updateConfig { cur ->
+                cur.copy(
+                    allowedControlCategories = emptySet(),
+                    allowedControlPackages = emptySet(),
+                    blockedControlPackages = emptySet()
+                )
+            }
+        }
+    }
+
+    fun startWatchAndLearnTraining(taskHint: String) {
+        viewModelScope.launch {
+            val access = JarvisAccess.ensureConnected(ctx)
+            if (access == null) {
+                val msg = JarvisAccess.diagnoseUnavailable(ctx)
+                OrbStateBus.setSituation(SituationMood.CAUTION, detail = "Enable Accessibility")
+                dao.insertChatMessage(ChatMessageEntity(role = "warning", text = msg))
+                voiceOut.enqueueSentence(msg)
+                return@launch
+            }
+            if (android.provider.Settings.canDrawOverlays(ctx)) {
+                updateOverlay { it.copy(enabled = true) }
+                if (!JarvisService.isRunning) {
+                    JarvisService.start(ctx)
+                }
+            }
+            TaskTrainingManager.startTraining(taskHint)
+            val msg = "Train mode ऑन! मैं screen देख रहा हूँ, अब जिस app में जो task सिखाना है वो phone पर करके दिखाओ। ख़त्म होने पर Train mode off या सीख लिया बोलो।"
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
+            voiceOut.enqueueSentence(msg)
+        }
     }
 
     fun stopAndSaveTraining(name: String, triggerPhrases: String) {
@@ -661,6 +932,17 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         }
                         return@launch
                     }
+                    is FastIntentResult.SetGestureMode -> {
+                        if (fast.enabled && !hasCameraPermission()) {
+                            _pendingCameraPermissionPrompt.value = true
+                            val msg = "Hand Gesture Mode chalu karne ke liye screen par Camera permission allow karo."
+                            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
+                            voiceOut.enqueueSentence(msg)
+                        } else {
+                            toggleGestureMode(enable = fast.enabled, speakFeedback = true)
+                        }
+                        return@launch
+                    }
                     is FastIntentResult.SetLimitsVoice -> {
                         applyVoiceLimits(fast)
                         return@launch
@@ -711,6 +993,39 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     is FastIntentResult.ReplayTrainedTask -> {
                         val task = dao.getAllTrainedTasks().firstOrNull { it.id == fast.taskId }
                         if (task != null) replayTrainedTask(task)
+                        return@launch
+                    }
+                    is FastIntentResult.ReadUnreadMessages -> {
+                        handleUnreadMessagesQuery(text, fast.appHint)
+                        return@launch
+                    }
+                    is FastIntentResult.OpenAppBlocked -> {
+                        val promptText = "${fast.appName} (${fast.category.title}) अभी App Control checklist में checked नहीं है। मैंने App Control list खोल दी है — '${fast.appName}' या '${fast.category.title}' को check करें।"
+                        openAppControlSheet(highlightCategory = fast.category, reason = promptText)
+                        OrbStateBus.setSituation(SituationMood.CAUTION, detail = "Check ${fast.appName}")
+                        dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = promptText))
+                        voiceOut.enqueueSentence(promptText)
+                        return@launch
+                    }
+                    FastIntentResult.ListInstalledApps -> {
+                        val apps = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                            refreshInstalledAppsAndPrune()
+                        }
+                        val cfgNow = configStore.getConfig()
+                        val permittedCount = apps.count {
+                            AppControlRegistry.isPackageAllowed(it.packageName, it.category, cfgNow, ctx.packageName)
+                        }
+                        val sampleNames = apps.take(6).joinToString(", ") { it.label }
+                        val rawReply = if (apps.isEmpty()) {
+                            "Phone में अभी कोई launchable app list नहीं मिली।"
+                        } else {
+                            "आपके phone में total ${apps.size} apps हैं, जिनमें से $permittedCount apps को आपने SAIM control के लिए allow किया है। जैसे $sampleNames और बाकी सब। मैंने पूरी App Control checklist खोल दी है — नई install या delete की गई apps यहाँ अपने-आप update होती रहती हैं।"
+                        }
+                        val finalReply = applyLearnedOutputRulesIfNeeded(text, rawReply, SituationMood.OPEN_APP)
+                        openAppControlSheet(reason = "Live installed apps list (${apps.size} total, $permittedCount allowed). Install/uninstall hone par list apne aap update ho jati hai.")
+                        OrbStateBus.setSituation(SituationMood.OPEN_APP, detail = "${apps.size} Installed Apps")
+                        dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = finalReply))
+                        voiceOut.enqueueSentence(finalReply)
                         return@launch
                     }
                     FastIntentResult.TriggerSos -> {
@@ -900,11 +1215,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     "how to ", "tips", "explain", "kyu ", "kyun ", "क्या है", "कैसे करें", "क्यों "
                 ) && !lower.containsAny(
                     "khol", "open", "tap", "click", "scroll", "swipe", "type", "likh", "bhej", "send",
-                    "dabao", "search", "खोल", "लिख", "भेज", "दबाओ", "स्क्रॉल", "टैप", "क्लिक", "सर्च"
+                    "dabao", "search", "padh", "read", "खोल", "लिख", "भेज", "दबाओ", "स्क्रॉल", "टैप", "क्लिक", "सर्च", "पढ़"
                 )
                 val isPhoneControlGoal = !looksLikePureQuestion && lower.containsAny(
-                    "bhejo", "bhej ", "bhej do", "send ", "message ", "msg ", "massage ", "reply ",
-                    "व्हाट्सएप", "whatsapp", "मेसेज", "मैसेज", "भेजो", "भेज दो", "रिप्लाई",
+                    "bhejo", "bhej ", "bhej do", "send ", "message ", "messages", "msg ", "massage ", "reply ",
+                    "unread", "अपठित", "व्हाट्सएप", "whatsapp", "मेसेज", "मैसेज", "भेजो", "भेज दो", "रिप्लाई",
                     "order ", "search", "सर्च", "khojo", "dhundo", "play on ", "चलाओ",
                     "tap ", "tap kar", "टैप", "click ", "क्लिक", "dabao", "दबाओ", "press ", "select ", "चुनो",
                     "scroll", "स्क्रॉल", "swipe", "स्वाइप", "niche ja", "upar ja", "नीचे जा", "ऊपर जा",
@@ -920,13 +1235,26 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     OrbStateBus.setRunState(JarvisRunState.THINKING, "Planning phone control...")
                     try {
                         val activeRules = getActiveLearnedRuleTexts()
+                        if (_installedApps.value.isEmpty()) {
+                            _installedApps.value = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                AppControlRegistry.loadInstalledLaunchableApps(ctx)
+                            }
+                        }
                         val rawAgentResult = AiRouter.cleanAiReplyText(
                             phoneAgent.runGoal(
                                 goal = text,
                                 maxSteps = config.value.agentMaxSteps,
                                 learnedRules = activeRules,
+                                runtimeConfig = cfg,
+                                installedApps = _installedApps.value,
                                 onStepNote = { note -> OrbStateBus.setSituation(SituationMood.PHONE_AGENT, detail = note) },
-                                onNeedsRiskConfirmation = { msg -> requestConfirmation(msg) }
+                                onNeedsRiskConfirmation = { msg -> requestConfirmation(msg) },
+                                onAppControlBlocked = { appName, _, category ->
+                                    openAppControlSheet(
+                                        highlightCategory = category,
+                                        reason = "$appName (${category.title}) control karne ke liye checkbox tick karein."
+                                    )
+                                }
                             )
                         ).ifBlank { "Phone control action complete नहीं हो पाया।" }
                         val result = applyLearnedOutputRulesIfNeeded(text, rawAgentResult, SituationMood.PHONE_AGENT)
@@ -949,6 +1277,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 try {
                     val prefetched = buildPrefetchIfNeeded(lower)
                     val screen = liveScreen.value
+                    val hasAccessNow = JarvisAccess.instance != null || JarvisAccess.isEnabledInSystemSettings(ctx)
+                    val hasNotifNow = JarvisNotif.instance != null || JarvisNotif.isEnabledInSettings(ctx)
                     val allFacts = dao.getAllMemoryFacts()
                     val activeRules = allFacts
                         .filter { it.category == "output_rule" || it.category == "behavior_rule" }
@@ -961,6 +1291,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     val dynamicCtx = buildString {
                         appendLine("Time: ${java.text.SimpleDateFormat("h:mm a, EEEE", java.util.Locale.getDefault()).format(java.util.Date())}")
                         appendLine("Current screen: ${screen.appLabel} (${screen.packageName}), isHome=${screen.isHomeScreen}")
+                        appendLine("Accessibility active right now: $hasAccessNow")
+                        appendLine("Notification access active: $hasNotifNow")
                         appendLine("User name: ${config.value.userName}")
                         if (personalFacts.isNotBlank()) appendLine("User Memory: $personalFacts")
                         if (prefetched.isNotBlank()) appendLine("Prefetched data: $prefetched")
@@ -1007,6 +1339,153 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 voiceIn.ensureResumeIfConversationIdle(voiceOut.isSpeaking.value)
             }
         }
+    }
+
+    private suspend fun handleUnreadMessagesQuery(userText: String, appHint: String) {
+        OrbStateBus.setSituation(SituationMood.NOTIFICATION, detail = "Checking unread messages...")
+        val cfg = configStore.getConfig()
+        val appsCatalog = _installedApps.value.ifEmpty {
+            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                AppControlRegistry.loadInstalledLaunchableApps(ctx)
+            }.also { _installedApps.value = it }
+        }
+        val explicitTarget = if (appHint.isNotBlank()) {
+            AppControlRegistry.detectTargetAppInCommand(appHint, appsCatalog)
+        } else null
+
+        // 1. Try active Notification Listener first (reads unread messages immediately without needing screen changes)
+        val hasNotifAccess = JarvisNotif.instance != null || JarvisNotif.isEnabledInSettings(ctx)
+        if (hasNotifAccess) {
+            if (JarvisNotif.instance == null) {
+                JarvisNotif.requestRebindIfEnabled(ctx)
+                delay(450L)
+            }
+            JarvisNotif.instance?.refreshActive()
+            val allNotifs = activeNotifications.value
+            val msgNotifs = allNotifs.filter { n ->
+                val p = n.packageName.lowercase()
+                val textLower = "${n.title} ${n.text}".lowercase()
+                val isSummaryNoise = textLower.contains("checking for new messages") ||
+                    textLower.contains("backup in progress")
+                val matchesTarget = when {
+                    explicitTarget != null -> n.packageName == explicitTarget.packageName
+                    appHint.isNotBlank() -> p.contains(appHint.lowercase()) || n.appName.contains(appHint, ignoreCase = true)
+                    else -> {
+                        p.containsAny("whatsapp", "telegram", "messaging", "mms", "sms", "instagram", "discord", "signal", "snapchat", "messenger") ||
+                            n.hasReplyAction
+                    }
+                }
+                matchesTarget && !isSummaryNoise && (n.title.isNotBlank() || n.text.isNotBlank())
+            }
+            if (msgNotifs.isNotEmpty()) {
+                val lines = msgNotifs.take(6).joinToString("। ") { n ->
+                    val detail = listOf(n.title, n.text.take(120)).filter { it.isNotBlank() }.joinToString(": ")
+                    "${n.appName} par $detail"
+                }
+                val raw = "Unread messages मिले हैं: $lines"
+                val finalReply = applyLearnedOutputRulesIfNeeded(userText, raw, SituationMood.NOTIFICATION)
+                dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = finalReply))
+                voiceOut.enqueueSentence(finalReply)
+                return
+            }
+        }
+
+        // 2. Fallback: Read directly inside Messaging App via Accessibility (even if notifications were swiped away!)
+        val access = JarvisAccess.ensureConnected(ctx)
+        if (access == null) {
+            val diag = JarvisAccess.diagnoseUnavailable(ctx)
+            val fullMsg = if (!hasNotifAccess) {
+                "$diag साथ ही unread messages के लिए Notification Access भी Settings में चालू कर सकते हैं।"
+            } else {
+                "Notification tray में अभी कोई नया unread message नहीं दिखा, और screen से पढ़ने के लिए $diag"
+            }
+            OrbStateBus.setSituation(SituationMood.CAUTION, detail = "Enable Access")
+            dao.insertChatMessage(ChatMessageEntity(role = "warning", text = fullMsg))
+            voiceOut.enqueueSentence(fullMsg)
+            return
+        }
+
+        val currentScreen = access.refreshScreenTree()
+        val currentResolved = if (currentScreen.packageName.isNotBlank() &&
+            currentScreen.packageName != ctx.packageName &&
+            !JarvisAccess.isSystemNeutralPackage(currentScreen.packageName)
+        ) {
+            AppControlRegistry.resolveAppForPackage(ctx, currentScreen.packageName, appsCatalog)
+        } else null
+
+        val screenTarget = explicitTarget
+            ?: currentResolved?.takeIf { it.category == AppControlCategory.MESSAGING }
+            ?: appsCatalog.firstOrNull { it.packageName == "com.whatsapp" }
+            ?: appsCatalog.firstOrNull { it.packageName == "com.whatsapp.w4b" }
+            ?: appsCatalog.firstOrNull { it.category == AppControlCategory.MESSAGING }
+
+        if (screenTarget == null) {
+            val msg = "Phone में कोई supported messaging app (जैसे WhatsApp या Messages) नहीं मिला।"
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
+            voiceOut.enqueueSentence(msg)
+            return
+        }
+
+        if (!AppControlRegistry.isPackageAllowed(screenTarget.packageName, screenTarget.category, cfg, ctx.packageName)) {
+            val blockedMsg = "Notification tray में अभी कोई unread message नहीं मिला। ${screenTarget.label} खोल कर screen से unread messages पढ़ने के लिए App Control checklist में '${screenTarget.label}' या '${screenTarget.category.title}' को check कर दें।"
+            openAppControlSheet(highlightCategory = screenTarget.category, reason = blockedMsg)
+            OrbStateBus.setSituation(SituationMood.CAUTION, detail = "Check ${screenTarget.label}")
+            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = blockedMsg))
+            voiceOut.enqueueSentence(blockedMsg)
+            return
+        }
+
+        OrbStateBus.setSituation(SituationMood.PHONE_AGENT, detail = "Reading ${screenTarget.label}...")
+        var screenAfter = currentScreen
+        if (screenAfter.packageName != screenTarget.packageName) {
+            val launched = access.launchAppByPackageOrQuery(screenTarget.label, screenTarget.packageName)
+            if (!launched) {
+                val msg = "${screenTarget.label} open नहीं हो पाया।"
+                dao.insertChatMessage(ChatMessageEntity(role = "warning", text = msg))
+                voiceOut.enqueueSentence(msg)
+                return
+            }
+            delay(1300L)
+            screenAfter = access.refreshScreenTree()
+        }
+
+        // If on Chats list and there is an "Unread" / "अपठित" filter chip that isn't selected, tap it!
+        val unreadChip = screenAfter.nodes.firstOrNull { node ->
+            val lbl = node.label.lowercase()
+            node.clickable && !node.selected &&
+                (lbl == "unread" || lbl.startsWith("unread ") || lbl.contains("अपठित"))
+        }
+        if (unreadChip != null) {
+            access.tapNode(unreadChip.index)
+            delay(700L)
+            screenAfter = access.refreshScreenTree()
+        }
+
+        val activeRules = getActiveLearnedRuleTexts()
+        val extractPrompt = buildString {
+            appendLine("Read ONLY the visible unread messages or unread chats from this ${screenTarget.label} accessibility screen.")
+            appendLine("User asked: \"$userText\"")
+            if (activeRules.isNotEmpty()) {
+                appendLine("USER OUTPUT RULES (MUST FOLLOW):")
+                activeRules.forEach { appendLine("- $it") }
+            }
+            appendLine("Screen elements:")
+            appendLine(screenAfter.toPromptTree())
+            appendLine()
+            appendLine("Reply in clean conversational Hinglish (NO markdown, NO brackets, NO bullet symbols). Clearly list sender name + unread message/count if visible, or honestly state if no unread messages are currently visible on screen.")
+        }
+        val extracted = AiRouter.cleanAiReplyText(
+            aiRouter.generateTextUtility(
+                systemPrompt = "You read visible unread messages and unread chat rows accurately from an Android accessibility screen dump. Output ONLY clean Hinglish spoken text.",
+                userPrompt = extractPrompt,
+                temperature = 0.2
+            )
+        )
+            .ifBlank { "Screen par abhi koi unread message clear nahi dikh raha hai." }
+        val finalReply = applyLearnedOutputRulesIfNeeded(userText, extracted, SituationMood.NOTIFICATION)
+        OrbStateBus.setSituation(SituationMood.NOTIFICATION, detail = "${screenTarget.label} messages")
+        dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = finalReply))
+        voiceOut.enqueueSentence(finalReply)
     }
 
     private suspend fun getActiveLearnedRuleTexts(): List<String> {
@@ -1293,7 +1772,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun runAccessibilityControlTest() {
         viewModelScope.launch {
-            val access = JarvisAccess.instance
+            val access = JarvisAccess.ensureConnected(ctx)
             if (access == null) {
                 dao.insertChatMessage(ChatMessageEntity(role = "warning", text = JarvisAccess.diagnoseUnavailable(ctx)))
                 return@launch
@@ -1809,4 +2288,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun String.containsAny(vararg keys: String): Boolean = keys.any { this.contains(it) }
+
+    override fun onCleared() {
+        runCatching { ctx.unregisterReceiver(packageMonitorReceiver) }
+        super.onCleared()
+    }
 }
