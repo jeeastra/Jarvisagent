@@ -103,12 +103,16 @@ class PhoneAgentLoop(
                     OrbStateBus.setSituation(SituationMood.VISION, detail = "Vision reading screen...")
                     val bmp = access.captureScreenBitmap()
                     if (bmp != null) {
-                        runCatching {
-                            aiRouter.generateVisionAnalysis(
-                                "Describe interactive buttons/inputs with approximate normalized (nx, ny) coordinates from 0.0 to 1.0 for goal: $goal",
-                                bmp
-                            )
-                        }.getOrDefault("")
+                        try {
+                            runCatching {
+                                aiRouter.generateVisionAnalysis(
+                                    "Describe interactive buttons/inputs with approximate normalized (nx, ny) coordinates from 0.0 to 1.0 for goal: $goal",
+                                    bmp
+                                )
+                            }.getOrDefault("")
+                        } finally {
+                            if (!bmp.isRecycled) runCatching { bmp.recycle() }
+                        }
                     } else ""
                 } else ""
 
@@ -151,16 +155,38 @@ class PhoneAgentLoop(
                     appendLine("""Reply JSON ONLY: {"action":"tap|type|scroll|open_app|back|home|recents|notifications|quick_settings|wait|done|fail|confirm","id":0,"text":"","nx":0.5,"ny":0.5,"dir":"DOWN","submit":false,"say":"short honest Hinglish update"}""")
                 }
 
-                val raw = aiRouter.generateAgentStep(prompt)
+                val raw = try {
+                    aiRouter.generateAgentStep(prompt)
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    OrbStateBus.setSituation(SituationMood.CAUTION, detail = "AI provider error")
+                    return@withContext "AI step planning fail hui: ${e.localizedMessage ?: "AI Provider key ya network check karein."}"
+                }
                 val json = aiRouter.extractFirstJson(raw)
                     ?: return@withContext "Screen का layout समझ नहीं आया, कृपया एक बार फिर बोलिए।"
 
-                val action = json.optString("action", "fail").lowercase().trim()
+                val rawAction = json.optString("action", "fail").lowercase().trim()
+                val action = normalizeAgentAction(rawAction)
                 val id = json.optInt("id", -1)
                 val text = json.optString("text", "").trim()
-                val nx = json.optDouble("nx", 0.5).toFloat()
-                val ny = json.optDouble("ny", 0.5).toFloat()
-                val dir = json.optString("dir", "DOWN")
+                    .ifBlank { json.optString("target", "").trim() }
+                    .ifBlank { json.optString("query", "").trim() }
+                val nxRaw = when {
+                    json.has("nx") -> json.optDouble("nx", 0.5).toFloat()
+                    json.has("x") -> json.optDouble("x", 0.5).toFloat()
+                    else -> 0.5f
+                }
+                val nyRaw = when {
+                    json.has("ny") -> json.optDouble("ny", 0.5).toFloat()
+                    json.has("y") -> json.optDouble("y", 0.5).toFloat()
+                    else -> 0.5f
+                }
+                val nx = if (nxRaw > 1.0f) 0.5f else nxRaw.coerceIn(0.02f, 0.98f)
+                val ny = if (nyRaw > 1.0f) 0.5f else nyRaw.coerceIn(0.02f, 0.98f)
+                val dir = json.optString("dir", "")
+                    .ifBlank { json.optString("direction", "") }
+                    .ifBlank { "DOWN" }
                 val submit = json.optBoolean("submit", false)
                 val say = json.optString("say", "").trim()
 
@@ -241,7 +267,13 @@ class PhoneAgentLoop(
                     "tap" -> {
                         OrbStateBus.setSituation(SituationMood.TAP)
                         if (!quietSteps && say.isNotBlank()) onStepNote(say)
-                        var ok = if (id >= 0) access.tapNode(id) else access.tapNormalized(nx, ny)
+                        var ok = when {
+                            rawAction == "click_coords" || rawAction == "tap_coords" -> access.clickCoords(nxRaw, nyRaw)
+                            rawAction == "click_text" || rawAction == "tap_text" -> access.clickText(text, nx, ny)
+                            id >= 0 -> access.tapNode(id)
+                            text.isNotBlank() -> access.clickText(text, nx, ny)
+                            else -> access.clickCoords(nxRaw, nyRaw)
+                        }
                         var after = access.waitForSettle(950L, beforeHash = screen.screenHash)
                         var changed = after.screenHash != screen.screenHash
                         // Many Compose/custom/WebView buttons report ACTION_CLICK=true without firing; retry with physical gesture tap
@@ -252,7 +284,7 @@ class PhoneAgentLoop(
                             if (changed || gestureOk) ok = gestureOk || ok
                         }
                         stepRecords.add(AgentStepRecord(action, targetKey, screen.screenHash, after.screenHash, ok))
-                        val desc = targetLabel.ifBlank { "id=$id" }
+                        val desc = targetLabel.ifBlank { text.take(28) }.ifBlank { "id=$id" }
                         if (ok) {
                             succeededActionCount++
                             val changeNote = if (changed) "screen changed" else "screen unchanged — tap a specific child row or use (nx,ny)"
@@ -336,6 +368,18 @@ class PhoneAgentLoop(
                         if (ok) succeededActionCount++
                         history.add("step $step: quick_settings -> ${if (ok) "OK" else "FAILED"}")
                     }
+                    "global" -> {
+                        val globalName = json.optString("global", "")
+                            .ifBlank { text }
+                            .ifBlank { json.optString("action_name", "") }
+                            .uppercase()
+                            .trim()
+                        val ok = access.globalActionByName(globalName)
+                        val after = access.waitForSettle(900L, beforeHash = screen.screenHash)
+                        stepRecords.add(AgentStepRecord(action, "$action:$globalName", screen.screenHash, after.screenHash, ok))
+                        if (ok) succeededActionCount++
+                        history.add("step $step: global($globalName) -> ${if (ok) "OK" else "FAILED"}")
+                    }
                     "wait" -> {
                         delay(1000L)
                         val after = access.refreshScreenTree()
@@ -370,6 +414,16 @@ class PhoneAgentLoop(
     }
 
     companion object {
+        fun normalizeAgentAction(rawAction: String): String {
+            return when (rawAction.lowercase().trim()) {
+                "click_text", "tap_text", "click_coords", "tap_coords", "click" -> "tap"
+                "type_text", "input_text", "set_text" -> "type"
+                "open", "launch_app", "open_app" -> "open_app"
+                "global_action", "global" -> "global"
+                else -> rawAction.lowercase().trim()
+            }
+        }
+
         fun buildTargetKey(
             action: String,
             id: Int,
@@ -380,7 +434,7 @@ class PhoneAgentLoop(
             ny: Float
         ): String {
             return when (action) {
-                "tap" -> "tap:${targetLabel.lowercase().ifBlank { "id$id@${(nx * 10).toInt()},${(ny * 10).toInt()}" }}"
+                "tap" -> "tap:${targetLabel.lowercase().ifBlank { text.lowercase() }.ifBlank { "id$id@${(nx * 10).toInt()},${(ny * 10).toInt()}" }}"
                 "type" -> "type:${text.lowercase()}"
                 "scroll" -> "scroll:${dir.uppercase()}"
                 "open_app" -> "open_app:${text.lowercase()}"

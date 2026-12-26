@@ -25,6 +25,13 @@ sealed interface TouchlessGestureAction {
     data object SwipeUpScroll : TouchlessGestureAction
     data object SwipeDownScroll : TouchlessGestureAction
     data class PinchTapOrMedia(val cursorX: Float, val cursorY: Float) : TouchlessGestureAction
+    data class PinchHoldLongPress(val cursorX: Float, val cursorY: Float) : TouchlessGestureAction
+    data object PeaceNotifications : TouchlessGestureAction
+    data object ThreeFingersQuickSettings : TouchlessGestureAction
+    data object FourFingersScreenshot : TouchlessGestureAction
+    data object ThumbsUpVolumeUp : TouchlessGestureAction
+    data object ShakaCallVolumeDown : TouchlessGestureAction
+    data class GestureWakeWordTriggered(val preset: GestureWakePreset) : TouchlessGestureAction
 }
 
 class AccessibilityActionExecutor(
@@ -41,11 +48,18 @@ class AccessibilityActionExecutor(
     suspend fun execute(action: TouchlessGestureAction): Boolean {
         return try {
             when (action) {
+                is TouchlessGestureAction.GestureWakeWordTriggered -> {
+                    vibratePulse(40L)
+                    OrbStateBus.setSituation(SituationMood.WAKE, detail = "Gesture Wake: ${action.preset.label}")
+                    onGestureFeedback("${action.preset.label} -> Gesture Wake Unlocked! Phone ready")
+                    true
+                }
+
                 TouchlessGestureAction.OpenPalmWake -> {
                     vibratePulse(28L)
                     OrbStateBus.setSituation(SituationMood.WAKE, detail = "Gesture: Open Palm Wake")
                     onWakeAssistant()
-                    onGestureFeedback("Open Palm -> Assistant awake & listening")
+                    onGestureFeedback("Open Palm -> Assistant awake & unlocked")
                     true
                 }
 
@@ -56,7 +70,7 @@ class AccessibilityActionExecutor(
                     val homeOk = access?.globalActionByName("HOME") ?: false
                     OrbStateBus.setSituation(SituationMood.SLEEPY, detail = "Gesture: Fist Stop & Home")
                     onGestureFeedback(
-                        if (homeOk) "Closed Fist -> Mic muted & Home"
+                        if (homeOk) "Closed Fist -> Home & Locked"
                         else "Closed Fist -> Mic muted (enable Accessibility for Home)"
                     )
                     homeOk
@@ -131,6 +145,61 @@ class AccessibilityActionExecutor(
                         toggled
                     }
                 }
+
+                is TouchlessGestureAction.PinchHoldLongPress -> {
+                    val access = requireAccessibility("Long Press") ?: return false
+                    vibratePulse(38L)
+                    val ok = access.longPressNormalized(action.cursorX, action.cursorY)
+                    OrbStateBus.setSituation(SituationMood.TAP, detail = "Gesture: Long Press")
+                    onGestureFeedback("Middle-Pinch -> Long Press at cursor")
+                    ok
+                }
+
+                TouchlessGestureAction.PeaceNotifications -> {
+                    val access = requireAccessibility("Notifications") ?: return false
+                    vibratePulse(22L)
+                    val ok = access.globalActionByName("NOTIFICATIONS")
+                    OrbStateBus.setSituation(SituationMood.NOTIFICATION, detail = "Gesture: Notifications")
+                    onGestureFeedback("Peace 2-Fingers -> Notifications")
+                    ok
+                }
+
+                TouchlessGestureAction.ThreeFingersQuickSettings -> {
+                    val access = requireAccessibility("Quick Settings") ?: return false
+                    vibratePulse(22L)
+                    val ok = access.globalActionByName("QUICK_SETTINGS")
+                    OrbStateBus.setSituation(SituationMood.SETTINGS_GEAR, detail = "Gesture: Quick Settings")
+                    onGestureFeedback("3 Fingers -> Quick Settings")
+                    ok
+                }
+
+                TouchlessGestureAction.FourFingersScreenshot -> {
+                    val access = requireAccessibility("Screenshot") ?: return false
+                    vibratePulse(28L)
+                    val ok = access.globalActionByName("SCREENSHOT")
+                    OrbStateBus.setSituation(SituationMood.CAMERA, detail = "Gesture: Screenshot")
+                    onGestureFeedback(
+                        if (ok) "4 Fingers -> Screenshot captured"
+                        else "4 Fingers -> Screenshot needs Android 9+"
+                    )
+                    ok
+                }
+
+                TouchlessGestureAction.ThumbsUpVolumeUp -> {
+                    vibratePulse(18L)
+                    adjustVolume(AudioManager.ADJUST_RAISE)
+                    OrbStateBus.setSituation(SituationMood.THUMBS_UP, detail = "Gesture: Volume Up")
+                    onGestureFeedback("Thumbs Up -> Volume Up")
+                    true
+                }
+
+                TouchlessGestureAction.ShakaCallVolumeDown -> {
+                    vibratePulse(18L)
+                    adjustVolume(AudioManager.ADJUST_LOWER)
+                    OrbStateBus.setSituation(SituationMood.MUSIC, detail = "Gesture: Volume Down")
+                    onGestureFeedback("Shaka 🤙 -> Volume Down")
+                    true
+                }
             }
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
@@ -138,6 +207,17 @@ class AccessibilityActionExecutor(
             Log.w(TAG, "Gesture action execution failed: ${e.message}", e)
             onGestureFeedback("Gesture action error: ${e.localizedMessage ?: "unknown"}")
             false
+        }
+    }
+
+    private fun adjustVolume(direction: Int) {
+        try {
+            audioManager?.adjustStreamVolume(
+                AudioManager.STREAM_MUSIC,
+                direction,
+                AudioManager.FLAG_SHOW_UI
+            )
+        } catch (_: Exception) {
         }
     }
 

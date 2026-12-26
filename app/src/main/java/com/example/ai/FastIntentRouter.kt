@@ -73,7 +73,6 @@ sealed interface FastIntentResult {
         val category: AppControlCategory
     ) : FastIntentResult
     data class SetGestureMode(val enabled: Boolean) : FastIntentResult
-    data object ListInstalledApps : FastIntentResult
     data object TriggerSos : FastIntentResult
     data object NotMatched : FastIntentResult
 }
@@ -147,9 +146,6 @@ class FastIntentRouter(
         parseUnreadMessagesQuery(text)?.let { appHint ->
             return FastIntentResult.ReadUnreadMessages(appHint)
         }
-
-        // 4a-apps. Installed Apps List & App Control Checkboxes
-        parseInstalledAppsListQuery(text)?.let { return it }
 
         // 4a. Read Notifications cleanly with explicit Notification Listener check + rebind recovery
         if (isNotificationReadQuery(text)) {
@@ -692,27 +688,6 @@ class FastIntentRouter(
                 lower.containsAny("sms", "text message") -> "messages"
                 else -> ""
             }
-        }
-
-        fun parseInstalledAppsListQuery(rawText: String): FastIntentResult.ListInstalledApps? {
-            if (parseLearnedRuleCommand(rawText) != null) return null
-            val lower = rawText.trim().lowercase().trimEnd('.', '!', '?', '।')
-            if (lower.isBlank()) return null
-            if (lower.containsAny("delete ", "uninstall ", "remove ")) return null
-
-            val explicitPhrases = listOf(
-                "installed apps", "installed app", "mere apps batao", "mere saare apps",
-                "saare apps", "apps ki list", "app list", "apps list",
-                "app control list", "app control kholo", "app checkboxes", "app checkbox",
-                "kaun kaun se app", "kaunse app", "kon kon se app", "kitne app",
-                "phone me kaunse app", "show installed apps", "list installed apps",
-                "list my apps", "mere ऐप्स", "मेरे ऐप्स", "इंस्टॉल्ड ऐप्स", "ऐप्स की लिस्ट",
-                "ऐप्स दिखाओ", "कौन कौन से ऐप", "ऐप कंट्रोल"
-            )
-            if (explicitPhrases.any { lower.contains(it) }) {
-                return FastIntentResult.ListInstalledApps
-            }
-            return null
         }
 
         fun isNotificationReadQuery(rawText: String): Boolean {

@@ -37,6 +37,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 data class ScreenNodeSnapshot(
     val index: Int,
     val viewId: String,
+    val className: String = "",
+    val nodeText: String = "",
+    val contentDescription: String = "",
     val label: String,
     val clickable: Boolean,
     val editable: Boolean,
@@ -73,8 +76,12 @@ data class LiveScreenState(
                 if (n.selected) append(",sel")
                 if (!n.enabled) append(",dis")
             }.ifBlank { "-" }
+            val clsPart = n.className.takeIf { it.isNotBlank() }?.let { " [$it]" } ?: ""
+            val descPart = if (n.contentDescription.isNotBlank() && !n.contentDescription.equals(n.label, ignoreCase = true)) {
+                " [desc=\"${n.contentDescription.take(36)}\"]"
+            } else ""
             val typedPart = if (n.editable && n.typedText.isNotBlank()) " [typed=\"${n.typedText.take(32)}\"]" else ""
-            "${n.index} | ${n.label}$typedPart | $flags | ${n.centerX},${n.centerY} | ${n.viewId}"
+            "${n.index} | ${n.label}$descPart$typedPart$clsPart | $flags | ${n.centerX},${n.centerY} | ${n.viewId}"
         }
     }
 }
@@ -362,12 +369,16 @@ class JarvisAccess : AccessibilityService() {
                     val important = node.isClickable || node.isEditable || node.isScrollable || node.isCheckable || combinedLabel.isNotBlank()
                     if (important) {
                         val idx = snapshots.size
+                        val simpleClass = node.className?.toString()?.substringAfterLast(".") ?: "view"
                         nodeInfos.add(node)
                         snapshots.add(
                             ScreenNodeSnapshot(
                                 index = idx,
                                 viewId = node.viewIdResourceName?.substringAfterLast("/") ?: "",
-                                label = combinedLabel.ifBlank { node.className?.toString()?.substringAfterLast(".") ?: "view" },
+                                className = simpleClass,
+                                nodeText = textStr.take(64),
+                                contentDescription = descStr.take(64),
+                                label = combinedLabel.ifBlank { simpleClass },
                                 clickable = node.isClickable,
                                 editable = node.isEditable,
                                 scrollable = node.isScrollable,
@@ -521,15 +532,58 @@ class JarvisAccess : AccessibilityService() {
         return tapNormalized(snap.normX, snap.normY)
     }
 
+    suspend fun clickText(
+        query: String,
+        fallbackNormX: Float = Float.NaN,
+        fallbackNormY: Float = Float.NaN
+    ): Boolean {
+        val clean = query.trim()
+        if (clean.isBlank()) {
+            return if (!fallbackNormX.isNaN() && !fallbackNormY.isNaN()) {
+                tapNormalized(fallbackNormX, fallbackNormY)
+            } else false
+        }
+        val state = refreshScreenTree()
+        val exactMatch = state.nodes.firstOrNull { n ->
+            n.nodeText.equals(clean, ignoreCase = true) ||
+                n.contentDescription.equals(clean, ignoreCase = true) ||
+                n.label.equals(clean, ignoreCase = true)
+        }
+        val partialClickableMatch = state.nodes.firstOrNull { n ->
+            (n.clickable || n.checkable) && (
+                n.nodeText.contains(clean, ignoreCase = true) ||
+                    n.contentDescription.contains(clean, ignoreCase = true) ||
+                    n.label.contains(clean, ignoreCase = true)
+                )
+        }
+        val partialAnyMatch = state.nodes.firstOrNull { n ->
+            n.nodeText.contains(clean, ignoreCase = true) ||
+                n.contentDescription.contains(clean, ignoreCase = true) ||
+                n.label.contains(clean, ignoreCase = true)
+        }
+        val target = exactMatch ?: partialClickableMatch ?: partialAnyMatch
+        if (target != null && tapNode(target.index)) return true
+        return if (!fallbackNormX.isNaN() && !fallbackNormY.isNaN()) {
+            tapNormalized(fallbackNormX, fallbackNormY)
+        } else false
+    }
+
+    suspend fun clickCoords(rawX: Float, rawY: Float): Boolean {
+        val (sw, sh) = getScreenSizePx()
+        val nx = if (rawX > 1.0f && sw > 0) rawX / sw.toFloat() else rawX
+        val ny = if (rawY > 1.0f && sh > 0) rawY / sh.toFloat() else rawY
+        return tapNormalized(nx, ny)
+    }
+
     suspend fun tapByHint(viewId: String, text: String, desc: String, normX: Float, normY: Float): Boolean {
         val state = refreshScreenTree()
         val match = state.nodes.firstOrNull { n ->
-            (text.isNotBlank() && n.label.equals(text, ignoreCase = true)) ||
-                (desc.isNotBlank() && n.label.equals(desc, ignoreCase = true)) ||
+            (text.isNotBlank() && (n.nodeText.equals(text, ignoreCase = true) || n.label.equals(text, ignoreCase = true))) ||
+                (desc.isNotBlank() && (n.contentDescription.equals(desc, ignoreCase = true) || n.label.equals(desc, ignoreCase = true))) ||
                 (viewId.isNotBlank() && n.viewId.equals(viewId, ignoreCase = true) && n.clickable)
         } ?: state.nodes.firstOrNull { n ->
-            (text.isNotBlank() && n.label.contains(text, ignoreCase = true)) ||
-                (desc.isNotBlank() && n.label.contains(desc, ignoreCase = true))
+            (text.isNotBlank() && (n.nodeText.contains(text, ignoreCase = true) || n.label.contains(text, ignoreCase = true))) ||
+                (desc.isNotBlank() && (n.contentDescription.contains(desc, ignoreCase = true) || n.label.contains(desc, ignoreCase = true)))
         }
 
         if (match != null) {

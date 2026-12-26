@@ -300,25 +300,6 @@ object AppControlRegistry {
         return false
     }
 
-    fun pruneMissingPackages(
-        cfg: JarvisRuntimeConfig,
-        currentPackages: Set<String>
-    ): JarvisRuntimeConfig {
-        if (currentPackages.isEmpty()) return cfg
-        val prunedAllowed = cfg.allowedControlPackages.intersect(currentPackages)
-        val prunedBlocked = cfg.blockedControlPackages.intersect(currentPackages)
-        return if (prunedAllowed.size != cfg.allowedControlPackages.size ||
-            prunedBlocked.size != cfg.blockedControlPackages.size
-        ) {
-            cfg.copy(
-                allowedControlPackages = prunedAllowed,
-                blockedControlPackages = prunedBlocked
-            )
-        } else {
-            cfg
-        }
-    }
-
     fun resolveAppForPackage(
         context: Context,
         packageName: String,

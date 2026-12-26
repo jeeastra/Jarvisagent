@@ -35,6 +35,9 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -47,9 +50,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -62,7 +65,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -192,10 +197,12 @@ fun SettingsScreen(
                             checked = overlay.enabled,
                             onCheckedChange = { enable ->
                                 if (enable && !Settings.canDrawOverlays(context)) {
-                                    context.startActivity(
-                                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
-                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    )
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                    }.onFailure { viewModel.reportDiagnosticError("Overlay settings error: ${it.localizedMessage}") }
                                 } else {
                                     viewModel.updateOverlay { it.copy(enabled = enable) }
                                 }
@@ -251,6 +258,8 @@ fun SettingsScreen(
                         AppControlRegistry.isPackageAllowed(it.packageName, it.category, config, context.packageName)
                     }
                 }
+                val gesturePdfStatus by viewModel.gestureTutorialStatus.collectAsStateWithLifecycle()
+                val activeWakePreset = com.example.gesture.GestureWakePreset.fromKey(config.gestureWakeWord)
                 SettingsCard("PHONE CONTROL & HAND GESTURES") {
                     OutlinedButton(
                         onClick = { viewModel.openAppControlSheet() },
@@ -272,24 +281,136 @@ fun SettingsScreen(
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(
-                                text = "Touchless Hand Gesture Mode",
+                                text = "Touchless Silent Gesture Control",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = JarvisTextPrimary
                             )
                             Text(
-                                text = if (orbState.handDetected) {
-                                    "Hand detected! Palm=Wake • Fist=Mute/Home • Swipe=Nav/Scroll • Pinch=Tap"
-                                } else {
-                                    "Front camera MediaPipe tracking (uses battery only when enabled)"
+                                text = when {
+                                    orbState.gestureModeActive && orbState.handDetected && orbState.gestureWakeUnlocked ->
+                                        "Hand tracked (UNLOCKED) • Full silent phone control active"
+                                    orbState.gestureModeActive && orbState.handDetected ->
+                                        "Hand tracked (LOCKED) • Perform ${activeWakePreset.label} to unlock"
+                                    else ->
+                                        "Zero-voice control: Cursor Pinch Tap, Middle-Pinch Long Press, Swipes, 2/3/4 Fingers, Thumbs"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (orbState.handDetected) JarvisSuccess else JarvisTextMuted
+                                color = when {
+                                    orbState.handDetected && orbState.gestureWakeUnlocked -> JarvisSuccess
+                                    orbState.handDetected -> JarvisWarning
+                                    else -> JarvisTextMuted
+                                }
                             )
                         }
                         Switch(
                             checked = config.gestureModeEnabled || GestureService.isRunning,
                             onCheckedChange = { enable -> viewModel.toggleGestureMode(enable) },
                             modifier = Modifier.testTag("gesture_mode_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Live Air Cursor Pointer", style = MaterialTheme.typography.bodyMedium, color = JarvisTextPrimary)
+                            Text("Show floating reticle at your finger position over any app", style = MaterialTheme.typography.bodySmall, color = JarvisTextMuted)
+                        }
+                        Switch(
+                            checked = config.gestureCursorEnabled,
+                            onCheckedChange = { viewModel.setGestureCursorEnabled(it) },
+                            modifier = Modifier.testTag("gesture_cursor_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Gesture Wake Word Guard", style = MaterialTheme.typography.bodyMedium, color = JarvisTextPrimary)
+                            Text("Require wake pose before gestures act (Closed Fist locks & goes Home)", style = MaterialTheme.typography.bodySmall, color = JarvisTextMuted)
+                        }
+                        Switch(
+                            checked = config.gestureWakeRequired,
+                            onCheckedChange = { viewModel.setGestureWakeRequired(it) },
+                            modifier = Modifier.testTag("gesture_wake_required_switch")
+                        )
+                    }
+
+                    if (config.gestureWakeRequired) {
+                        Text(
+                            text = "Gesture Wake Word: ${activeWakePreset.shortGuide}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            com.example.gesture.GestureWakePreset.entries.forEach { preset ->
+                                FilterChip(
+                                    selected = preset == activeWakePreset,
+                                    onClick = { viewModel.setGestureWakeWord(preset.key) },
+                                    modifier = Modifier.testTag("wake_preset_${preset.key.lowercase()}"),
+                                    label = { Text(preset.label, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "Silent Cheat-Sheet: Pinch=Tap • Middle-Pinch=Long Press • Swipe L/R=Back/Recents • Swipe U/D=Scroll • Peace=Notifs • 3-Fingers=Quick Settings • 4-Fingers=Screenshot • ThumbsUp/Shaka=Vol +/- • Fist=Home",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = JarvisTextMuted
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { viewModel.openGestureTutorialPdf(shareOnly = false) },
+                            modifier = Modifier
+                                .weight(1.4f)
+                                .height(48.dp)
+                                .testTag("open_gesture_pdf_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PictureAsPdf,
+                                contentDescription = "Open Gesture Tutorial PDF",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("GESTURE TUTORIAL PDF", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.openGestureTutorialPdf(shareOnly = true) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("share_gesture_pdf_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Share,
+                                contentDescription = "Share Gesture Tutorial PDF",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("SHARE PDF", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                    }
+
+                    gesturePdfStatus?.let { status ->
+                        Text(
+                            text = status,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = if (status.contains("error", ignoreCase = true)) JarvisDanger else JarvisSuccess
                         )
                     }
                 }
@@ -672,7 +793,32 @@ fun SettingsScreen(
                         Text(modelReport.details, style = MaterialTheme.typography.bodySmall, color = JarvisSuccess)
                     }
                     if (config.lastError.isNotBlank()) {
-                        Text("Last Error: ${config.lastError}", style = MaterialTheme.typography.bodySmall, color = JarvisDanger)
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = JarvisDanger.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, JarvisDanger.copy(alpha = 0.55f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "ERR> ${config.lastError}",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                                    fontFamily = FontFamily.Monospace,
+                                    color = JarvisDanger,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                )
+                                OutlinedButton(
+                                    onClick = { viewModel.clearLastError() },
+                                    modifier = Modifier.height(48.dp).testTag("clear_last_error_button")
+                                ) {
+                                    Text("CLEAR", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -826,34 +972,48 @@ fun SettingsScreen(
                         }
                     }
                     PermissionCheckRow("Display Over Apps (Floating Orb)", hasOverlay) {
-                        context.startActivity(
-                            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        )
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }.onFailure { viewModel.reportDiagnosticError("Overlay settings error: ${it.localizedMessage}") }
                     }
                     PermissionCheckRow("Accessibility (Screen Watch & Control)", hasAccess) {
-                        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }.onFailure { viewModel.reportDiagnosticError("Accessibility settings unavailable: ${it.localizedMessage}") }
                     }
                     PermissionCheckRow("Notification Listener (Read & Announce Alerts)", hasNotifListener) {
-                        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }.onFailure { viewModel.reportDiagnosticError("Notification listener settings unavailable: ${it.localizedMessage}") }
                     }
                     PermissionCheckRow("Usage Access (Screen Time)", hasUsage) {
-                        context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }.onFailure { viewModel.reportDiagnosticError("Usage access settings unavailable: ${it.localizedMessage}") }
                     }
                     PermissionCheckRow("Write Settings (Brightness / Rotation)", hasWriteSettings) {
-                        context.startActivity(
-                            Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}"))
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        )
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}"))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }.onFailure { viewModel.reportDiagnosticError("Write settings unavailable: ${it.localizedMessage}") }
                     }
                     PermissionCheckRow("DND Access (Silent Mode)", hasDnd) {
-                        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }.onFailure { viewModel.reportDiagnosticError("DND settings unavailable: ${it.localizedMessage}") }
                     }
                     PermissionCheckRow("Battery Unrestricted", hasBattery) {
-                        context.startActivity(
-                            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        )
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }.onFailure { viewModel.reportDiagnosticError("Battery optimization settings unavailable: ${it.localizedMessage}") }
                     }
 
                     Text(
@@ -968,7 +1128,7 @@ private fun PermissionCheckRow(
             )
             Text(label, style = MaterialTheme.typography.bodySmall, color = JarvisTextPrimary)
         }
-        OutlinedButton(onClick = onGrant, modifier = Modifier.height(36.dp)) {
+        OutlinedButton(onClick = onGrant, modifier = Modifier.height(48.dp)) {
             Text(if (granted) "OK" else "GRANT", style = MaterialTheme.typography.labelSmall)
         }
     }

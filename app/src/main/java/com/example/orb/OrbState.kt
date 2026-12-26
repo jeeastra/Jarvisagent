@@ -208,7 +208,13 @@ data class OrbSnapshot(
     val actionExpiresAtMs: Long = 0L,
     val gestureModeActive: Boolean = false,
     val handDetected: Boolean = false,
-    val lastHandGestureAction: String = ""
+    val lastHandGestureAction: String = "",
+    val gestureWakeUnlocked: Boolean = true,
+    val gestureWakeWordLabel: String = "Open Palm",
+    val cursorEnabled: Boolean = true,
+    val cursorX: Float = 0.5f,
+    val cursorY: Float = 0.5f,
+    val isPinching: Boolean = false
 )
 
 object OrbStateBus {
@@ -356,12 +362,32 @@ object OrbStateBus {
         latestAudioLevel = level.coerceIn(0f, 1f)
     }
 
-    fun setGestureModeStatus(enabled: Boolean, handDetected: Boolean, lastAction: String? = null) {
+    fun setGestureModeStatus(
+        enabled: Boolean,
+        handDetected: Boolean,
+        lastAction: String? = null,
+        wakeUnlocked: Boolean? = null,
+        wakeWordLabel: String? = null,
+        cursorEnabled: Boolean? = null
+    ) {
         _state.update { cur ->
             cur.copy(
                 gestureModeActive = enabled,
                 handDetected = enabled && handDetected,
-                lastHandGestureAction = lastAction ?: if (!enabled) "" else cur.lastHandGestureAction
+                lastHandGestureAction = lastAction ?: if (!enabled) "" else cur.lastHandGestureAction,
+                gestureWakeUnlocked = wakeUnlocked ?: cur.gestureWakeUnlocked,
+                gestureWakeWordLabel = wakeWordLabel ?: cur.gestureWakeWordLabel,
+                cursorEnabled = cursorEnabled ?: cur.cursorEnabled
+            )
+        }
+    }
+
+    fun updateGestureCursor(nx: Float, ny: Float, isPinching: Boolean) {
+        _state.update { cur ->
+            cur.copy(
+                cursorX = nx.coerceIn(0.02f, 0.98f),
+                cursorY = ny.coerceIn(0.02f, 0.98f),
+                isPinching = isPinching
             )
         }
     }

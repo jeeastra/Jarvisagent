@@ -23,8 +23,10 @@ import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
 import com.example.MainActivity
 import com.example.R
+import com.example.data.JarvisConfigStore
 import com.example.orb.OrbStateBus
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -39,14 +41,39 @@ class GestureService : LifecycleService() {
     private var analyzer: HandGestureAnalyzer? = null
     private var cameraExecutor: ExecutorService? = null
     private lateinit var actionExecutor: AccessibilityActionExecutor
+    private lateinit var configStore: JarvisConfigStore
+
+    @Volatile
+    private var currentWakePresetKey: String = GestureWakePreset.OPEN_PALM.key
+
+    @Volatile
+    private var currentWakeRequired: Boolean = true
 
     override fun onCreate() {
         super.onCreate()
         isRunning = true
+        configStore = JarvisConfigStore(applicationContext)
         createNotificationChannel()
         if (!startForegroundCameraSafe()) {
             stopSelf()
             return
+        }
+
+        lifecycleScope.launch {
+            configStore.configFlow.collectLatest { cfg ->
+                currentWakePresetKey = cfg.gestureWakeWord
+                currentWakeRequired = cfg.gestureWakeRequired
+                analyzer?.updateWakeSettings(cfg.gestureWakeWord, cfg.gestureWakeRequired)
+                val unlocked = analyzer?.isWakeUnlockedNow() ?: !cfg.gestureWakeRequired
+                val wakeLabel = GestureWakePreset.fromKey(cfg.gestureWakeWord).label
+                OrbStateBus.setGestureModeStatus(
+                    enabled = true,
+                    handDetected = OrbStateBus.state.value.handDetected,
+                    wakeUnlocked = unlocked,
+                    wakeWordLabel = wakeLabel,
+                    cursorEnabled = cfg.gestureCursorEnabled
+                )
+            }
         }
 
         actionExecutor = AccessibilityActionExecutor(
@@ -54,17 +81,28 @@ class GestureService : LifecycleService() {
             onWakeAssistant = { onWakeAssistantRequested?.invoke() },
             onStopSpeechAndMute = { onStopAndMuteRequested?.invoke() },
             onGestureFeedback = { feedback ->
+                val cur = OrbStateBus.state.value
+                val unlocked = analyzer?.isWakeUnlockedNow() ?: !currentWakeRequired
                 OrbStateBus.setGestureModeStatus(
                     enabled = true,
-                    handDetected = OrbStateBus.state.value.handDetected,
-                    lastAction = feedback
+                    handDetected = cur.handDetected,
+                    lastAction = feedback,
+                    wakeUnlocked = unlocked,
+                    wakeWordLabel = GestureWakePreset.fromKey(currentWakePresetKey).label,
+                    cursorEnabled = cur.cursorEnabled
                 )
                 updateNotificationStatus(feedback)
                 onStatusMessage?.invoke(feedback)
             }
         )
 
-        OrbStateBus.setGestureModeStatus(enabled = true, handDetected = false, lastAction = "Starting front camera...")
+        OrbStateBus.setGestureModeStatus(
+            enabled = true,
+            handDetected = false,
+            lastAction = "Starting front camera...",
+            wakeUnlocked = !currentWakeRequired,
+            wakeWordLabel = GestureWakePreset.fromKey(currentWakePresetKey).label
+        )
         cameraExecutor = Executors.newSingleThreadExecutor()
         startCameraPipeline()
     }
@@ -136,11 +174,20 @@ class GestureService : LifecycleService() {
                 val gestureAnalyzer = HandGestureAnalyzer(
                     context = applicationContext,
                     isFrontCamera = isFront,
+                    wakePreset = GestureWakePreset.fromKey(currentWakePresetKey),
+                    wakeWordRequired = currentWakeRequired,
                     onHandPresenceChanged = { detected ->
+                        val unlocked = analyzer?.isWakeUnlockedNow() ?: !currentWakeRequired
                         OrbStateBus.setGestureModeStatus(
                             enabled = true,
-                            handDetected = detected
+                            handDetected = detected,
+                            wakeUnlocked = unlocked,
+                            wakeWordLabel = GestureWakePreset.fromKey(currentWakePresetKey).label,
+                            cursorEnabled = OrbStateBus.state.value.cursorEnabled
                         )
+                    },
+                    onCursorUpdated = { nx, ny, pinching ->
+                        OrbStateBus.updateGestureCursor(nx, ny, pinching)
                     },
                     onGestureTriggered = { action ->
                         lifecycleScope.launch(Dispatchers.Main) {
@@ -156,10 +203,14 @@ class GestureService : LifecycleService() {
 
                 provider.unbindAll()
                 provider.bindToLifecycle(this, cameraSelector, imageAnalysis)
+                val wakeLabel = GestureWakePreset.fromKey(currentWakePresetKey).label
                 OrbStateBus.setGestureModeStatus(
                     enabled = true,
                     handDetected = false,
-                    lastAction = "Gesture sensor ready"
+                    lastAction = if (currentWakeRequired) "Ready — Wake: $wakeLabel" else "Gesture sensor ready",
+                    wakeUnlocked = !currentWakeRequired,
+                    wakeWordLabel = wakeLabel,
+                    cursorEnabled = OrbStateBus.state.value.cursorEnabled
                 )
             } catch (e: Exception) {
                 Log.e(TAG, "CameraX bindToLifecycle failed: ${e.message}", e)
@@ -181,7 +232,7 @@ class GestureService : LifecycleService() {
 
     override fun onDestroy() {
         isRunning = false
-        OrbStateBus.setGestureModeStatus(enabled = false, handDetected = false)
+        OrbStateBus.setGestureModeStatus(enabled = false, handDetected = false, wakeUnlocked = false)
         runCatching { cameraProvider?.unbindAll() }
         cameraProvider = null
         runCatching { analyzer?.close() }

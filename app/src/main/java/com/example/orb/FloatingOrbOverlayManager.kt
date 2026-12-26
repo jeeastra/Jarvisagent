@@ -1,7 +1,9 @@
 package com.example.orb
 
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.PorterDuff
 import android.graphics.SurfaceTexture
@@ -15,6 +17,7 @@ import android.view.Choreographer
 import android.view.Gravity
 import android.view.Surface
 import android.view.TextureView
+import android.view.View
 import android.view.WindowManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +32,7 @@ import java.util.concurrent.TimeUnit
  * System-wide untouchable rounded-corner square floating overlay using TYPE_APPLICATION_OVERLAY.
  * Uses a hardware-accelerated TextureView rendered on a dedicated RenderThread + Choreographer
  * so main-thread spikes (SpeechRecognizer, Accessibility, Compose UI) never stutter or freeze it.
+ * Also drives the pass-through Air Cursor reticle when touchless hand tracking is active.
  */
 class FloatingOrbOverlayManager(private val context: Context) {
 
@@ -37,6 +41,7 @@ class FloatingOrbOverlayManager(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var orbView: JarvisFloatingOrbView? = null
+    private var cursorView: FloatingCursorView? = null
     private var observeJob: Job? = null
 
     private var lastSizePx = -1
@@ -44,6 +49,9 @@ class FloatingOrbOverlayManager(private val context: Context) {
     private var lastTargetY = Int.MIN_VALUE
     private var lastFlags = 0
     private var lastOpacity = -1f
+
+    private var lastCursorX = Int.MIN_VALUE
+    private var lastCursorY = Int.MIN_VALUE
 
     fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(context)
 
@@ -53,10 +61,16 @@ class FloatingOrbOverlayManager(private val context: Context) {
             combine(OrbStateBus.overlaySettings, OrbStateBus.state) { settings, orb ->
                 settings to orb
             }.collect { (settings, orb) ->
-                if (settings.enabled && canDrawOverlays()) {
+                val canDraw = canDrawOverlays()
+                if (settings.enabled && canDraw) {
                     showOrUpdateOrb(settings, orb)
                 } else {
                     removeOrb()
+                }
+                if (orb.gestureModeActive && orb.handDetected && orb.cursorEnabled && canDraw) {
+                    showOrUpdateCursor(orb)
+                } else {
+                    removeCursor()
                 }
             }
         }
@@ -66,6 +80,7 @@ class FloatingOrbOverlayManager(private val context: Context) {
         observeJob?.cancel()
         observeJob = null
         removeOrb()
+        removeCursor()
     }
 
     private inline fun runOnMain(crossinline block: () -> Unit) {
@@ -73,6 +88,74 @@ class FloatingOrbOverlayManager(private val context: Context) {
             block()
         } else {
             mainHandler.post { block() }
+        }
+    }
+
+    private fun showOrUpdateCursor(orb: OrbSnapshot) {
+        runOnMain {
+            try {
+                val dm = context.resources.displayMetrics
+                val density = dm.density
+                val sizePx = (44f * density).toInt().coerceIn(64, 180)
+                val screenW = dm.widthPixels.coerceAtLeast(sizePx)
+                val screenH = dm.heightPixels.coerceAtLeast(sizePx)
+                val targetX = (orb.cursorX * screenW - sizePx / 2f).toInt()
+                    .coerceIn(0, (screenW - sizePx).coerceAtLeast(0))
+                val targetY = (orb.cursorY * screenH - sizePx / 2f).toInt()
+                    .coerceIn(0, (screenH - sizePx).coerceAtLeast(0))
+
+                val flags = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+
+                val existing = cursorView
+                if (existing == null) {
+                    val params = WindowManager.LayoutParams(
+                        sizePx,
+                        sizePx,
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                        else
+                            @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
+                        flags,
+                        PixelFormat.TRANSLUCENT
+                    ).apply {
+                        gravity = Gravity.TOP or Gravity.START
+                        x = targetX
+                        y = targetY
+                    }
+                    val created = FloatingCursorView(context).apply {
+                        updateVisualState(orb.gestureWakeUnlocked, orb.isPinching)
+                    }
+                    windowManager.addView(created, params)
+                    cursorView = created
+                    lastCursorX = targetX
+                    lastCursorY = targetY
+                } else {
+                    existing.updateVisualState(orb.gestureWakeUnlocked, orb.isPinching)
+                    if (lastCursorX != targetX || lastCursorY != targetY) {
+                        val params = (existing.layoutParams as? WindowManager.LayoutParams) ?: return@runOnMain
+                        params.x = targetX
+                        params.y = targetY
+                        windowManager.updateViewLayout(existing, params)
+                        lastCursorX = targetX
+                        lastCursorY = targetY
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun removeCursor() {
+        runOnMain {
+            cursorView?.let {
+                runCatching { windowManager.removeView(it) }
+            }
+            cursorView = null
+            lastCursorX = Int.MIN_VALUE
+            lastCursorY = Int.MIN_VALUE
         }
     }
 
@@ -103,7 +186,8 @@ class FloatingOrbOverlayManager(private val context: Context) {
 
                 val targetX = (fx * (screenW - sizePx)).toInt().coerceIn(0, (screenW - sizePx).coerceAtLeast(0))
                 val targetY = (fy * (screenH - sizePx)).toInt().coerceIn(0, (screenH - sizePx).coerceAtLeast(0))
-                val flags = (if (settings.untouchable) WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else 0) or
+                // Always enforce FLAG_NOT_FOCUSABLE or FLAG_NOT_TOUCHABLE so touches safely pass through
+                val flags = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                     WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
@@ -191,6 +275,57 @@ class FloatingOrbOverlayManager(private val context: Context) {
             lastFlags = 0
             lastOpacity = -1f
         }
+    }
+}
+
+private class FloatingCursorView(context: Context) : View(context) {
+    private var unlocked: Boolean = true
+    private var pinching: Boolean = false
+
+    private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 5f
+    }
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+
+    fun updateVisualState(isUnlocked: Boolean, isPinching: Boolean) {
+        if (unlocked != isUnlocked || pinching != isPinching) {
+            unlocked = isUnlocked
+            pinching = isPinching
+            invalidate()
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val cx = width * 0.5f
+        val cy = height * 0.5f
+        val maxR = minOf(cx, cy) - 4f
+        if (maxR <= 2f) return
+
+        val accentColor = when {
+            pinching -> Color.parseColor("#00E5FF")
+            unlocked -> Color.parseColor("#34D399")
+            else -> Color.parseColor("#F59E0B")
+        }
+        val ringR = if (pinching) maxR * 0.56f else maxR * 0.82f
+
+        haloPaint.color = Color.argb(if (pinching) 90 else 44, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
+        canvas.drawCircle(cx, cy, maxR, haloPaint)
+
+        ringPaint.color = accentColor
+        ringPaint.strokeWidth = if (pinching) 7f else 4.5f
+        canvas.drawCircle(cx, cy, ringR, ringPaint)
+
+        dotPaint.color = Color.WHITE
+        canvas.drawCircle(cx, cy, if (pinching) 7f else 5f, dotPaint)
+        dotPaint.color = accentColor
+        canvas.drawCircle(cx, cy, if (pinching) 4f else 2.8f, dotPaint)
     }
 }
 

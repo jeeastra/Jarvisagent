@@ -175,8 +175,11 @@ class VoiceOutputManager(
                         warningEmittedThisSession.set(false)
                         hardFailedCredsSig = null
                         ttsPrefs.edit().remove("warned_creds_sig").apply()
-                        playMp3File(file)
-                        file.delete()
+                        try {
+                            playMp3File(file)
+                        } finally {
+                            runCatching { file.delete() }
+                        }
                         return@launch
                     } else {
                         hardFailedCredsSig = credsSig
@@ -265,8 +268,11 @@ class VoiceOutputManager(
         val (file, error) = fetchElevenLabsAudio(sample, cleanVoice, cleanKey, isEnglishOnly)
         if (file != null) {
             resetWarningState()
-            playMp3File(file)
-            file.delete()
+            try {
+                playMp3File(file)
+            } finally {
+                runCatching { file.delete() }
+            }
             VoiceTestResult(true, "OK — ye Voice ID aur API Key perfectly kaam kar rahi hai!")
         } else {
             val sig = credsSignature(cleanKey, cleanVoice)

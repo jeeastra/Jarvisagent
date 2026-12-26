@@ -52,7 +52,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -124,8 +126,12 @@ fun HomeScreen(
                 label = {
                     Text(
                         text = when {
-                            orbState.gestureModeActive && orbState.handDetected -> "HAND TRACKED"
-                            orbState.gestureModeActive -> "GESTURE: ON"
+                            orbState.gestureModeActive && orbState.handDetected && orbState.gestureWakeUnlocked ->
+                                "HAND: UNLOCKED"
+                            orbState.gestureModeActive && orbState.handDetected ->
+                                "HAND: LOCKED"
+                            orbState.gestureModeActive ->
+                                "GESTURE: ON"
                             else -> "GESTURE: OFF"
                         },
                         style = MaterialTheme.typography.labelSmall
@@ -140,17 +146,23 @@ fun HomeScreen(
                 },
                 colors = AssistChipDefaults.assistChipColors(
                     containerColor = when {
-                        orbState.gestureModeActive && orbState.handDetected -> JarvisSuccess.copy(alpha = 0.22f)
-                        orbState.gestureModeActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                        orbState.gestureModeActive && orbState.handDetected && orbState.gestureWakeUnlocked ->
+                            JarvisSuccess.copy(alpha = 0.22f)
+                        orbState.gestureModeActive && orbState.handDetected ->
+                            JarvisWarning.copy(alpha = 0.22f)
+                        orbState.gestureModeActive ->
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
                         else -> JarvisSurface
                     },
                     labelColor = when {
-                        orbState.gestureModeActive && orbState.handDetected -> JarvisSuccess
+                        orbState.gestureModeActive && orbState.handDetected && orbState.gestureWakeUnlocked -> JarvisSuccess
+                        orbState.gestureModeActive && orbState.handDetected -> JarvisWarning
                         orbState.gestureModeActive -> MaterialTheme.colorScheme.primary
                         else -> JarvisTextMuted
                     },
                     leadingIconContentColor = when {
-                        orbState.gestureModeActive && orbState.handDetected -> JarvisSuccess
+                        orbState.gestureModeActive && orbState.handDetected && orbState.gestureWakeUnlocked -> JarvisSuccess
+                        orbState.gestureModeActive && orbState.handDetected -> JarvisWarning
                         orbState.gestureModeActive -> MaterialTheme.colorScheme.primary
                         else -> JarvisTextMuted
                     }
@@ -251,6 +263,46 @@ fun HomeScreen(
                     .testTag("main_jarvis_orb"),
                 onTap = onOrbTap
             )
+        }
+
+        val context = LocalContext.current
+        val accessConnected = com.example.accessibility.JarvisAccess.instance != null
+        val accessEnabled = accessConnected || com.example.accessibility.JarvisAccess.isEnabledInSystemSettings(context)
+        if (!accessConnected || config.lastError.isNotBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = JarvisSurface,
+                border = BorderStroke(1.dp, if (!accessConnected) JarvisWarning.copy(alpha = 0.7f) else JarvisDanger.copy(alpha = 0.7f)),
+                modifier = Modifier.fillMaxWidth().testTag("home_diagnostic_console")
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                    if (!accessConnected) {
+                        Text(
+                            text = if (accessEnabled) {
+                                "[SYS] Accessibility binding... Toggle OFF->ON if stuck"
+                            } else {
+                                "[SYS] Accessibility OFF: Enable in Settings for phone & gesture control"
+                            },
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                            fontFamily = FontFamily.Monospace,
+                            color = JarvisWarning,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (config.lastError.isNotBlank()) {
+                        Text(
+                            text = "[API] ${config.lastError}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                            fontFamily = FontFamily.Monospace,
+                            color = JarvisDanger,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
         }
 
         // Status Line & Vosk Progress

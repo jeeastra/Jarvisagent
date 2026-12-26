@@ -1,15 +1,12 @@
 package com.example.ui
 
 import android.app.Application
-import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.net.Uri
 import android.provider.Settings
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.accessibility.JarvisAccess
@@ -227,66 +224,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val _pendingCameraPermissionPrompt = MutableStateFlow(false)
     val pendingCameraPermissionPrompt: StateFlow<Boolean> = _pendingCameraPermissionPrompt.asStateFlow()
 
-    private val packageMonitorReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            val action = intent?.action ?: return
-            val pkg = intent.data?.schemeSpecificPart.orEmpty()
-            val replacing = intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)
-            if (replacing && action != Intent.ACTION_PACKAGE_REPLACED) return
-
-            if (action == Intent.ACTION_PACKAGE_REMOVED || action == Intent.ACTION_PACKAGE_FULLY_REMOVED) {
-                viewModelScope.launch(Dispatchers.IO) {
-                    if (pkg.isNotBlank()) {
-                        configStore.updateConfig { cur ->
-                            cur.copy(
-                                allowedControlPackages = cur.allowedControlPackages - pkg,
-                                blockedControlPackages = cur.blockedControlPackages - pkg
-                            )
-                        }
-                        runCatching {
-                            dao.insertActivityLog(
-                                ActivityLogEntity(
-                                    category = "APPS",
-                                    emoji = "",
-                                    summary = "App uninstalled: $pkg"
-                                )
-                            )
-                        }
-                    }
-                    refreshInstalledAppsAndPrune()
-                }
-            } else if (action == Intent.ACTION_PACKAGE_ADDED || action == Intent.ACTION_PACKAGE_REPLACED) {
-                viewModelScope.launch(Dispatchers.IO) {
-                    if (pkg.isNotBlank() && action == Intent.ACTION_PACKAGE_ADDED) {
-                        runCatching {
-                            dao.insertActivityLog(
-                                ActivityLogEntity(
-                                    category = "APPS",
-                                    emoji = "",
-                                    summary = "New app installed: $pkg"
-                                )
-                            )
-                        }
-                    }
-                    refreshInstalledAppsAndPrune()
-                }
-            }
-        }
-    }
+    private val _gestureTutorialStatus = MutableStateFlow<String?>(null)
+    val gestureTutorialStatus: StateFlow<String?> = _gestureTutorialStatus.asStateFlow()
 
     init {
         runCatching { voiceOut.prewarmElevenLabs() }
         _crashLogBanner.value = runCatching { configStore.consumeCrashLog() }.getOrNull()
-        runCatching {
-            val filter = IntentFilter().apply {
-                addAction(Intent.ACTION_PACKAGE_ADDED)
-                addAction(Intent.ACTION_PACKAGE_REMOVED)
-                addAction(Intent.ACTION_PACKAGE_FULLY_REMOVED)
-                addAction(Intent.ACTION_PACKAGE_REPLACED)
-                addDataScheme("package")
-            }
-            ContextCompat.registerReceiver(ctx, packageMonitorReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
-        }
         loadInstalledApps()
 
         viewModelScope.launch(Dispatchers.IO) {
@@ -408,27 +351,110 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun toggleGestureMode(enable: Boolean, speakFeedback: Boolean = true) {
+    fun toggleGestureMode(enable: Boolean, speakFeedback: Boolean = false) {
         viewModelScope.launch {
             if (enable) {
                 if (!hasCameraPermission()) {
                     _pendingCameraPermissionPrompt.value = true
                     return@launch
                 }
+                val cfg = configStore.getConfig()
+                val preset = com.example.gesture.GestureWakePreset.fromKey(cfg.gestureWakeWord)
                 configStore.updateConfig { it.copy(gestureModeEnabled = true) }
-                GestureService.start(ctx)
-                val msg = "Touchless Hand Gesture Mode ON kar diya hai. Open Palm se wake, Fist se mute & home, Swipe se navigation/scroll aur Pinch se tap ya play/pause kar sakte ho."
-                OrbStateBus.setSituation(SituationMood.CAMERA, detail = "Gesture Mode ON")
+                com.example.gesture.GestureService.start(ctx)
+                val wakeNote = if (cfg.gestureWakeRequired) {
+                    "Show ${preset.label} to unlock silent controls, or use Pinch/Swipes/Peace/3-4 Fingers/Thumbs."
+                } else {
+                    "All silent gestures active: Pinch=Tap, Middle-Pinch=Long Press, Swipes=Back/Recents/Scroll, 2/3/4 Fingers & Thumbs."
+                }
+                val msg = "Touchless Silent Gesture Mode ON. $wakeNote"
+                OrbStateBus.setSituation(com.example.orb.SituationMood.CAMERA, detail = "Gesture Mode ON")
                 dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
                 if (speakFeedback) voiceOut.enqueueSentence(msg)
             } else {
                 configStore.updateConfig { it.copy(gestureModeEnabled = false) }
-                GestureService.stop(ctx)
-                val msg = "Touchless Hand Gesture Mode band kar diya hai — battery saving active."
-                OrbStateBus.setSituation(SituationMood.SUCCESS, detail = "Gesture Mode OFF")
+                com.example.gesture.GestureService.stop(ctx)
+                val msg = "Touchless Hand Gesture Mode OFF (camera released)."
+                OrbStateBus.setSituation(com.example.orb.SituationMood.SUCCESS, detail = "Gesture Mode OFF")
                 dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
                 if (speakFeedback) voiceOut.enqueueSentence(msg)
             }
+        }
+    }
+
+    fun setGestureWakeWord(presetKey: String) {
+        val preset = com.example.gesture.GestureWakePreset.fromKey(presetKey)
+        viewModelScope.launch {
+            configStore.updateConfig { it.copy(gestureWakeWord = preset.key) }
+            OrbStateBus.setGestureModeStatus(
+                enabled = orbState.value.gestureModeActive,
+                handDetected = orbState.value.handDetected,
+                lastAction = "Wake Pose: ${preset.label}",
+                wakeUnlocked = orbState.value.gestureWakeUnlocked,
+                wakeWordLabel = preset.label,
+                cursorEnabled = config.value.gestureCursorEnabled
+            )
+        }
+    }
+
+    fun setGestureWakeRequired(required: Boolean) {
+        viewModelScope.launch {
+            configStore.updateConfig { it.copy(gestureWakeRequired = required) }
+            OrbStateBus.setGestureModeStatus(
+                enabled = orbState.value.gestureModeActive,
+                handDetected = orbState.value.handDetected,
+                lastAction = if (required) "Gesture Wake Word Guard ON" else "Always-On Gestures Enabled",
+                wakeUnlocked = !required,
+                wakeWordLabel = com.example.gesture.GestureWakePreset.fromKey(config.value.gestureWakeWord).label,
+                cursorEnabled = config.value.gestureCursorEnabled
+            )
+        }
+    }
+
+    fun setGestureCursorEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            configStore.updateConfig { it.copy(gestureCursorEnabled = enabled) }
+            OrbStateBus.setGestureModeStatus(
+                enabled = orbState.value.gestureModeActive,
+                handDetected = orbState.value.handDetected,
+                wakeUnlocked = orbState.value.gestureWakeUnlocked,
+                wakeWordLabel = com.example.gesture.GestureWakePreset.fromKey(config.value.gestureWakeWord).label,
+                cursorEnabled = enabled
+            )
+        }
+    }
+
+    fun openGestureTutorialPdf(shareOnly: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _gestureTutorialStatus.value = "Generating Gesture Tutorial PDF..."
+            val result = if (shareOnly) {
+                com.example.gesture.GestureTutorialPdfGenerator.shareTutorialPdf(ctx)
+            } else {
+                com.example.gesture.GestureTutorialPdfGenerator.openTutorialPdf(ctx)
+            }
+            result.onSuccess { file ->
+                _gestureTutorialStatus.value = if (shareOnly) {
+                    "Ready to share: ${file.name}"
+                } else {
+                    "PDF saved (App + Downloads): ${file.name}"
+                }
+            }.onFailure { err ->
+                val msg = "PDF error: ${err.localizedMessage ?: "Unable to open PDF"}"
+                _gestureTutorialStatus.value = msg
+                reportDiagnosticError(msg)
+            }
+        }
+    }
+
+    fun clearLastError() {
+        viewModelScope.launch {
+            configStore.updateConfig { it.copy(lastError = "") }
+        }
+    }
+
+    fun reportDiagnosticError(message: String) {
+        viewModelScope.launch {
+            configStore.updateConfig { it.copy(lastError = message.take(360)) }
         }
     }
 
@@ -528,23 +554,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun loadInstalledApps() {
         viewModelScope.launch(Dispatchers.IO) {
-            refreshInstalledAppsAndPrune()
-        }
-    }
-
-    private suspend fun refreshInstalledAppsAndPrune(): List<InstalledControlApp> {
-        val apps = runCatching { AppControlRegistry.loadInstalledLaunchableApps(ctx) }
-            .getOrDefault(_installedApps.value)
-        _installedApps.value = apps
-        if (apps.isNotEmpty()) {
-            val currentPkgs = apps.map { it.packageName }.toSet()
-            val curCfg = configStore.getConfig()
-            val pruned = AppControlRegistry.pruneMissingPackages(curCfg, currentPkgs)
-            if (pruned !== curCfg) {
-                configStore.updateConfig { AppControlRegistry.pruneMissingPackages(it, currentPkgs) }
+            runCatching {
+                _installedApps.value = AppControlRegistry.loadInstalledLaunchableApps(ctx)
             }
         }
-        return apps
     }
 
     fun openAppControlSheet(highlightCategory: AppControlCategory? = null, reason: String? = null) {
@@ -1005,27 +1018,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         OrbStateBus.setSituation(SituationMood.CAUTION, detail = "Check ${fast.appName}")
                         dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = promptText))
                         voiceOut.enqueueSentence(promptText)
-                        return@launch
-                    }
-                    FastIntentResult.ListInstalledApps -> {
-                        val apps = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                            refreshInstalledAppsAndPrune()
-                        }
-                        val cfgNow = configStore.getConfig()
-                        val permittedCount = apps.count {
-                            AppControlRegistry.isPackageAllowed(it.packageName, it.category, cfgNow, ctx.packageName)
-                        }
-                        val sampleNames = apps.take(6).joinToString(", ") { it.label }
-                        val rawReply = if (apps.isEmpty()) {
-                            "Phone में अभी कोई launchable app list नहीं मिली।"
-                        } else {
-                            "आपके phone में total ${apps.size} apps हैं, जिनमें से $permittedCount apps को आपने SAIM control के लिए allow किया है। जैसे $sampleNames और बाकी सब। मैंने पूरी App Control checklist खोल दी है — नई install या delete की गई apps यहाँ अपने-आप update होती रहती हैं।"
-                        }
-                        val finalReply = applyLearnedOutputRulesIfNeeded(text, rawReply, SituationMood.OPEN_APP)
-                        openAppControlSheet(reason = "Live installed apps list (${apps.size} total, $permittedCount allowed). Install/uninstall hone par list apne aap update ho jati hai.")
-                        OrbStateBus.setSituation(SituationMood.OPEN_APP, detail = "${apps.size} Installed Apps")
-                        dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = finalReply))
-                        voiceOut.enqueueSentence(finalReply)
                         return@launch
                     }
                     FastIntentResult.TriggerSos -> {
@@ -2288,9 +2280,4 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun String.containsAny(vararg keys: String): Boolean = keys.any { this.contains(it) }
-
-    override fun onCleared() {
-        runCatching { ctx.unregisterReceiver(packageMonitorReceiver) }
-        super.onCleared()
-    }
 }

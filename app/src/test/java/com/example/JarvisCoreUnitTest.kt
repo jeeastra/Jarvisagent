@@ -538,13 +538,6 @@ class JarvisCoreUnitTest {
             setOf("com.whatsapp", "com.spotify.music"),
             com.example.data.JarvisConfigStore.decodeCsvSet(" com.whatsapp , , com.spotify.music ")
         )
-
-        val pruned = com.example.automation.AppControlRegistry.pruneMissingPackages(
-            cfg = cfg,
-            currentPackages = setOf("com.whatsapp", "com.custom.streamer")
-        )
-        assertEquals(setOf("com.custom.streamer"), pruned.allowedControlPackages)
-        assertTrue(pruned.blockedControlPackages.isEmpty())
     }
 
     @Test
@@ -561,10 +554,6 @@ class JarvisCoreUnitTest {
         assertTrue(onHi != null && onHi.enabled)
         val offHi = com.example.ai.FastIntentRouter.parseGestureModeToggle("gesture band karo")
         assertTrue(offHi != null && !offHi.enabled)
-
-        assertTrue(com.example.ai.FastIntentRouter.parseInstalledAppsListQuery("mere installed apps batao") is com.example.ai.FastIntentResult.ListInstalledApps)
-        assertTrue(com.example.ai.FastIntentRouter.parseInstalledAppsListQuery("apps ki list dikhao") is com.example.ai.FastIntentResult.ListInstalledApps)
-        assertEquals(null, com.example.ai.FastIntentRouter.parseInstalledAppsListQuery("uninstall whatsapp app"))
     }
 
     @Test
@@ -707,5 +696,161 @@ class JarvisCoreUnitTest {
         lm[8] = com.example.gesture.LandmarkPoint(cursorX + 0.005f, cursorY)
         return lm
     }
+
+    private fun syntheticPeaceLandmarks(): List<com.example.gesture.LandmarkPoint> {
+        val lm = syntheticClosedFistLandmarks().toMutableList()
+        // Index extended
+        lm[5] = com.example.gesture.LandmarkPoint(0.42f, 0.62f)
+        lm[6] = com.example.gesture.LandmarkPoint(0.41f, 0.48f)
+        lm[7] = com.example.gesture.LandmarkPoint(0.40f, 0.36f)
+        lm[8] = com.example.gesture.LandmarkPoint(0.40f, 0.25f)
+        // Middle extended
+        lm[9] = com.example.gesture.LandmarkPoint(0.50f, 0.60f)
+        lm[10] = com.example.gesture.LandmarkPoint(0.50f, 0.45f)
+        lm[11] = com.example.gesture.LandmarkPoint(0.50f, 0.32f)
+        lm[12] = com.example.gesture.LandmarkPoint(0.50f, 0.20f)
+        return lm
+    }
+
+    private fun syntheticThreeFingersLandmarks(): List<com.example.gesture.LandmarkPoint> {
+        val lm = syntheticPeaceLandmarks().toMutableList()
+        lm[13] = com.example.gesture.LandmarkPoint(0.58f, 0.62f)
+        lm[14] = com.example.gesture.LandmarkPoint(0.59f, 0.48f)
+        lm[15] = com.example.gesture.LandmarkPoint(0.60f, 0.36f)
+        lm[16] = com.example.gesture.LandmarkPoint(0.61f, 0.25f)
+        return lm
+    }
+
+    private fun syntheticFourFingersLandmarks(): List<com.example.gesture.LandmarkPoint> {
+        val lm = syntheticThreeFingersLandmarks().toMutableList()
+        lm[17] = com.example.gesture.LandmarkPoint(0.66f, 0.66f)
+        lm[18] = com.example.gesture.LandmarkPoint(0.68f, 0.54f)
+        lm[19] = com.example.gesture.LandmarkPoint(0.70f, 0.44f)
+        lm[20] = com.example.gesture.LandmarkPoint(0.72f, 0.34f)
+        return lm
+    }
+
+    private fun syntheticThumbsUpLandmarks(): List<com.example.gesture.LandmarkPoint> {
+        val lm = syntheticClosedFistLandmarks().toMutableList()
+        // Thumb extended upward strongly above MCP
+        lm[1] = com.example.gesture.LandmarkPoint(0.40f, 0.72f)
+        lm[2] = com.example.gesture.LandmarkPoint(0.36f, 0.62f)
+        lm[3] = com.example.gesture.LandmarkPoint(0.32f, 0.48f)
+        lm[4] = com.example.gesture.LandmarkPoint(0.30f, 0.34f)
+        return lm
+    }
+
+    private fun syntheticShakaLandmarks(): List<com.example.gesture.LandmarkPoint> {
+        val lm = syntheticThumbsUpLandmarks().toMutableList()
+        lm[17] = com.example.gesture.LandmarkPoint(0.66f, 0.66f)
+        lm[18] = com.example.gesture.LandmarkPoint(0.68f, 0.54f)
+        lm[19] = com.example.gesture.LandmarkPoint(0.70f, 0.44f)
+        lm[20] = com.example.gesture.LandmarkPoint(0.72f, 0.34f)
+        return lm
+    }
+
+    private fun syntheticMiddlePinchLandmarks(indexX: Float, indexY: Float): List<com.example.gesture.LandmarkPoint> {
+        val lm = syntheticOpenPalmLandmarks().toMutableList()
+        // Curl ring & pinky, keep index straight as cursor aim, touch thumb & middle tips
+        lm[14] = com.example.gesture.LandmarkPoint(0.56f, 0.55f)
+        lm[16] = com.example.gesture.LandmarkPoint(0.56f, 0.71f)
+        lm[18] = com.example.gesture.LandmarkPoint(0.62f, 0.58f)
+        lm[20] = com.example.gesture.LandmarkPoint(0.62f, 0.72f)
+        lm[8] = com.example.gesture.LandmarkPoint(indexX, indexY)
+        lm[4] = com.example.gesture.LandmarkPoint(0.52f, 0.48f)
+        lm[12] = com.example.gesture.LandmarkPoint(0.528f, 0.48f)
+        return lm
+    }
+
+    @Test
+    fun silentGestureSuite_recognizesMultiFingerAndWakeWordGate() {
+        // Unlocked full silent gesture suite
+        val unlockedSm = com.example.gesture.HandGestureStateMachine(wakeWordRequired = false)
+
+        val peace = syntheticPeaceLandmarks()
+        assertEquals(null, unlockedSm.processLandmarks(peace, 100L).second)
+        assertEquals(com.example.gesture.TouchlessGestureAction.PeaceNotifications, unlockedSm.processLandmarks(peace, 800L).second)
+
+        val three = syntheticThreeFingersLandmarks()
+        assertEquals(null, unlockedSm.processLandmarks(three, 2100L).second)
+        assertEquals(com.example.gesture.TouchlessGestureAction.ThreeFingersQuickSettings, unlockedSm.processLandmarks(three, 2800L).second)
+
+        val four = syntheticFourFingersLandmarks()
+        assertEquals(null, unlockedSm.processLandmarks(four, 4100L).second)
+        assertEquals(com.example.gesture.TouchlessGestureAction.FourFingersScreenshot, unlockedSm.processLandmarks(four, 4850L).second)
+
+        val thumbs = syntheticThumbsUpLandmarks()
+        assertEquals(null, unlockedSm.processLandmarks(thumbs, 6200L).second)
+        assertEquals(com.example.gesture.TouchlessGestureAction.ThumbsUpVolumeUp, unlockedSm.processLandmarks(thumbs, 6850L).second)
+
+        val shaka = syntheticShakaLandmarks()
+        assertEquals(null, unlockedSm.processLandmarks(shaka, 8200L).second)
+        assertEquals(com.example.gesture.TouchlessGestureAction.ShakaCallVolumeDown, unlockedSm.processLandmarks(shaka, 8850L).second)
+
+        val midPinch = syntheticMiddlePinchLandmarks(indexX = 0.42f, indexY = 0.28f)
+        assertEquals(null, unlockedSm.processLandmarks(midPinch, 10200L).second)
+        val longPress = unlockedSm.processLandmarks(midPinch, 10280L).second
+        assertTrue(longPress is com.example.gesture.TouchlessGestureAction.PinchHoldLongPress)
+
+        // Gesture Wake Word Guard: Peace Sign unlock unlocks controls, Fist re-locks
+        val guardedSm = com.example.gesture.HandGestureStateMachine(
+            wakePreset = com.example.gesture.GestureWakePreset.PEACE_SIGN,
+            wakeWordRequired = true
+        )
+        assertTrue(!guardedSm.isWakeUnlocked(100L))
+        // Thumbs up blocked while locked
+        assertEquals(null, guardedSm.processLandmarks(thumbs, 100L).second)
+        assertEquals(null, guardedSm.processLandmarks(thumbs, 800L).second)
+
+        // Peace Sign wakes & unlocks
+        assertEquals(null, guardedSm.processLandmarks(peace, 1000L).second)
+        val wakeEvt = guardedSm.processLandmarks(peace, 1700L).second
+        assertEquals(
+            com.example.gesture.TouchlessGestureAction.GestureWakeWordTriggered(com.example.gesture.GestureWakePreset.PEACE_SIGN),
+            wakeEvt
+        )
+        assertTrue(guardedSm.isWakeUnlocked(2000L))
+
+        // After cooldown + unlock, Three Fingers works silently
+        assertEquals(null, guardedSm.processLandmarks(three, 3000L).second)
+        assertEquals(com.example.gesture.TouchlessGestureAction.ThreeFingersQuickSettings, guardedSm.processLandmarks(three, 3700L).second)
+
+        // Closed fist returns Home and re-locks wake guard
+        val fist = syntheticClosedFistLandmarks()
+        assertEquals(null, guardedSm.processLandmarks(fist, 5000L).second)
+        assertEquals(com.example.gesture.TouchlessGestureAction.ClosedFistSleepHome, guardedSm.processLandmarks(fist, 5900L).second)
+        assertTrue(!guardedSm.isWakeUnlocked(6000L))
+
+        // Air cursor EMA tracking and PDF tutorial catalog sanity
+        val cursor = unlockedSm.computePointerNorm(midPinch)
+        assertNotNull(cursor)
+        assertTrue(cursor!!.third)
+        assertTrue(com.example.gesture.GestureTutorialPdfGenerator.FULL_GESTURE_LIST.size >= 10)
+        assertEquals(com.example.gesture.GestureWakePreset.HAND_WAVE, com.example.gesture.GestureWakePreset.fromKey("hand_wave"))
+    }
+
+    @Test
+    fun llmJsonExtractorAndAgentActionNormalization_handleFencesAndAliases() {
+        val fenced = """
+            Here is the step JSON:
+            ```json
+            {"action": "CLICK_TEXT", "target": "Send", "x": 0.85, "y": 0.90, "say": "Sending"}
+            ```
+            Done.
+        """.trimIndent()
+        val rawJson = com.example.ai.AiRouter.extractFirstJsonRawStatic(fenced)
+        assertNotNull(rawJson)
+        assertTrue(rawJson!!.startsWith("{") && rawJson.endsWith("}"))
+        assertTrue(rawJson.contains("\"CLICK_TEXT\""))
+        assertTrue(!com.example.ai.AiRouter.stripMarkdownFences(fenced).contains("```"))
+
+        assertEquals("tap", com.example.automation.PhoneAgentLoop.normalizeAgentAction("CLICK_TEXT"))
+        assertEquals("tap", com.example.automation.PhoneAgentLoop.normalizeAgentAction("CLICK_COORDS"))
+        assertEquals("type", com.example.automation.PhoneAgentLoop.normalizeAgentAction("TYPE_TEXT"))
+        assertEquals("open_app", com.example.automation.PhoneAgentLoop.normalizeAgentAction("OPEN_APP"))
+        assertEquals("global", com.example.automation.PhoneAgentLoop.normalizeAgentAction("GLOBAL"))
+        assertEquals("scroll", com.example.automation.PhoneAgentLoop.normalizeAgentAction("SCROLL"))
+    }
 }
+
 

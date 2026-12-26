@@ -135,23 +135,66 @@ Strict Output Rules:
 - Never repeat prompt headers or end a normal reply with an unnecessary question.
 """
 
+        fun stripMarkdownFences(raw: String): String {
+            var s = raw.trim()
+            if (s.contains("```")) {
+                s = s.replace(Regex("(?s)```(?:json|JSON|kotlin|txt)?\\s*(.*?)\\s*```")) { m ->
+                    m.groupValues[1]
+                }
+                s = s.replace("```json", "", ignoreCase = true)
+                    .replace("```", "")
+            }
+            return s.trim()
+        }
+
+        fun extractFirstJsonRawStatic(raw: String): String? {
+            val cleaned = stripMarkdownFences(raw)
+            var i = 0
+            while (i < cleaned.length) {
+                if (cleaned[i] == '{') {
+                    var depth = 0
+                    var inString = false
+                    var escapeNext = false
+                    for (j in i until cleaned.length) {
+                        val c = cleaned[j]
+                        if (escapeNext) {
+                            escapeNext = false
+                        } else if (c == '\\' && inString) {
+                            escapeNext = true
+                        } else if (c == '"') {
+                            inString = !inString
+                        } else if (!inString) {
+                            if (c == '{') depth++
+                            else if (c == '}') {
+                                depth--
+                                if (depth == 0) {
+                                    return cleaned.substring(i, j + 1)
+                                }
+                            }
+                        }
+                    }
+                }
+                i++
+            }
+            return null
+        }
+
+        fun extractFirstJsonStatic(raw: String): JSONObject? {
+            val candidate = extractFirstJsonRawStatic(raw) ?: return null
+            return runCatching { JSONObject(candidate) }.getOrNull()
+        }
+
         /**
          * Guarantees the displayed and spoken reply is 100% clean conversational text:
          * extracts "say" if a model outputs JSON, strips prompt echoes, brackets, arrows, markdown, and emojis.
          */
         fun cleanAiReplyText(raw: String): String {
-            var text = raw.trim()
+            var text = stripMarkdownFences(raw)
             if (text.isBlank()) return ""
 
             val trimmedStart = text.trimStart()
             if (trimmedStart.startsWith("{") || trimmedStart.contains("\"say\"")) {
-                val jsonSay = runCatching {
-                    val start = text.indexOf('{')
-                    val end = text.lastIndexOf('}')
-                    if (start >= 0 && end > start) {
-                        JSONObject(text.substring(start, end + 1)).optString("say")
-                    } else ""
-                }.getOrDefault("")
+                val jsonSay = runCatching { extractFirstJsonStatic(text)?.optString("say") }.getOrNull().orEmpty()
                 text = if (jsonSay.isNotBlank()) jsonSay else extractPartialSayFieldStatic(text)
             }
 
@@ -254,11 +297,21 @@ Strict Output Rules:
 
     private fun isCircuitOpen(provider: String): Boolean {
         val opened = circuitOpenedAt[provider] ?: return false
-        return System.currentTimeMillis() - opened < CIRCUIT_OPEN_MS
+        return System.currentTimeMillis() - opened < 60_000L
     }
 
     private fun tripCircuit(provider: String) {
         circuitOpenedAt[provider] = System.currentTimeMillis()
+    }
+
+    private fun clearCircuit(provider: String) {
+        circuitOpenedAt.remove(provider)
+    }
+
+    private suspend fun recordLastErrorSafe(msg: String) {
+        runCatching {
+            configStore.updateConfig { it.copy(lastError = msg.take(260)) }
+        }
     }
 
     private fun isTransientFailure(e: Exception): Boolean {
@@ -347,10 +400,73 @@ Strict Output Rules:
         }
         val fullPrompt = "$effectivePersona\n\n$userPayload"
 
-        var firebaseError = firebasePermanentError.orEmpty()
         val secrets = configStore.getSecrets()
+        val errors = mutableListOf<String>()
 
-        // 1. Primary: Firebase AI Logic streaming (skip immediately if permanently uninitialized/blocked and backup key exists)
+        // 1. Primary (fast & reliable): Groq llama-3.3-70b-versatile
+        if (secrets.groqApiKey.isNotBlank() && !isCircuitOpen("groq")) {
+            val (groqRes, groqErr) = callOpenAiCompatible(
+                url = "https://api.groq.com/openai/v1/chat/completions",
+                apiKey = secrets.groqApiKey,
+                model = "llama-3.3-70b-versatile",
+                systemPrompt = effectivePersona,
+                userPrompt = userPayload,
+                temperature = 0.75
+            )
+            if (!groqRes.isNullOrBlank()) {
+                clearCircuit("groq")
+                recordLastErrorSafe("")
+                val clean = cleanAiReplyText(groqRes)
+                onSentenceReady(clean)
+                return clean
+            } else {
+                tripCircuit("groq")
+                if (!groqErr.isNullOrBlank()) errors.add("Groq: $groqErr")
+            }
+        }
+
+        // 2. Fallback: Gemini Direct API (gemini-2.5-flash)
+        if (secrets.geminiApiKey.isNotBlank() && !isCircuitOpen("gemini")) {
+            val (geminiRes, gErr) = callGeminiDirectStreamApi(
+                apiKey = secrets.geminiApiKey,
+                systemPrompt = effectivePersona,
+                userPrompt = userPayload,
+                temperature = 0.75,
+                onSentenceReady = onSentenceReady
+            )
+            if (!geminiRes.isNullOrBlank()) {
+                clearCircuit("gemini")
+                recordLastErrorSafe("")
+                return geminiRes
+            } else {
+                tripCircuit("gemini")
+                if (!gErr.isNullOrBlank()) errors.add("Gemini: $gErr")
+            }
+        }
+
+        // 3. Fallback: OpenRouter (:free)
+        if (secrets.openRouterApiKey.isNotBlank() && !isCircuitOpen("openrouter")) {
+            val (orRes, orErr) = callOpenAiCompatible(
+                url = "https://openrouter.ai/api/v1/chat/completions",
+                apiKey = secrets.openRouterApiKey,
+                model = "meta-llama/llama-3.3-70b-instruct:free",
+                systemPrompt = effectivePersona,
+                userPrompt = userPayload,
+                temperature = 0.75
+            )
+            if (!orRes.isNullOrBlank()) {
+                clearCircuit("openrouter")
+                recordLastErrorSafe("")
+                val clean = cleanAiReplyText(orRes)
+                onSentenceReady(clean)
+                return clean
+            } else {
+                tripCircuit("openrouter")
+                if (!orErr.isNullOrBlank()) errors.add("OpenRouter: $orErr")
+            }
+        }
+
+        // 4. Fallback: Firebase AI Logic (when configured/active)
         val skipFirebase = firebasePermanentError != null || isCircuitOpen("firebase")
         if (!skipFirebase) {
             try {
@@ -372,88 +488,78 @@ Strict Output Rules:
                 if (leftover.isNotBlank()) {
                     onSentenceReady(leftover)
                 }
-                if (finalClean.isNotBlank()) return finalClean
+                if (finalClean.isNotBlank()) {
+                    recordLastErrorSafe("")
+                    return finalClean
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                firebaseError = e.localizedMessage ?: e.javaClass.simpleName
-                val low = firebaseError.lowercase()
+                val fErr = e.localizedMessage ?: e.javaClass.simpleName
+                val low = fErr.lowercase()
                 if ("not initialized" in low || "app check" in low || "403" in low) {
-                    firebasePermanentError = firebaseError
+                    firebasePermanentError = fErr
                 }
-                Log.w(TAG, "Firebase chat stream error: $firebaseError", e)
+                Log.w(TAG, "Firebase chat stream error: $fErr", e)
                 tripCircuit("firebase")
-            }
-        } else if (firebaseError.isBlank()) {
-            firebaseError = "Firebase cooldown"
-        }
-
-        // 2. Fallback: User's Gemini API Key with fast SSE streaming
-        var geminiKeyError = ""
-        if (secrets.geminiApiKey.isNotBlank()) {
-            val (geminiRes, gErr) = callGeminiDirectStreamApi(
-                apiKey = secrets.geminiApiKey,
-                systemPrompt = effectivePersona,
-                userPrompt = userPayload,
-                temperature = 0.75,
-                onSentenceReady = onSentenceReady
-            )
-            if (!geminiRes.isNullOrBlank()) {
-                return geminiRes
-            }
-            geminiKeyError = gErr.orEmpty()
-        }
-
-        // 3. Fallback: Groq / OpenRouter if user provided keys
-        if (secrets.groqApiKey.isNotBlank() && !isCircuitOpen("groq")) {
-            val groqRes = callOpenAiCompatible(
-                url = "https://api.groq.com/openai/v1/chat/completions",
-                apiKey = secrets.groqApiKey,
-                model = "llama-3.1-8b-instant",
-                systemPrompt = effectivePersona,
-                userPrompt = userPayload,
-                temperature = 0.75
-            )
-            if (!groqRes.isNullOrBlank()) {
-                val clean = cleanAiReplyText(groqRes)
-                onSentenceReady(clean)
-                return clean
-            } else {
-                tripCircuit("groq")
+                errors.add("Firebase: ${fErr.take(80)}")
             }
         }
 
-        if (secrets.openRouterApiKey.isNotBlank() && !isCircuitOpen("openrouter")) {
-            val orRes = callOpenAiCompatible(
-                url = "https://openrouter.ai/api/v1/chat/completions",
-                apiKey = secrets.openRouterApiKey,
-                model = "meta-llama/llama-3.3-70b-instruct:free",
-                systemPrompt = effectivePersona,
-                userPrompt = userPayload,
-                temperature = 0.75
-            )
-            if (!orRes.isNullOrBlank()) {
-                val clean = cleanAiReplyText(orRes)
-                onSentenceReady(clean)
-                return clean
-            } else {
-                tripCircuit("openrouter")
-            }
+        val detail = if (errors.isNotEmpty()) {
+            errors.joinToString(" | ")
+        } else {
+            "Koi AI provider key active nahi hai — Settings > AI Providers check karo."
         }
-
-        val detail = buildString {
-            if (firebaseError.isNotBlank()) append("Firebase: ${firebaseError.take(80)}")
-            if (geminiKeyError.isNotBlank()) append(" | GeminiKey: ${geminiKeyError.take(80)}")
-            if (secrets.geminiApiKey.isBlank() && secrets.groqApiKey.isBlank() && secrets.openRouterApiKey.isBlank()) {
-                append(" — Settings > AI Providers me Gemini API Key daal kar try karo.")
-            }
-        }
-        throw IllegalStateException(detail.ifBlank { "AI providers unreachable." })
+        recordLastErrorSafe(detail)
+        throw IllegalStateException(detail)
     }
 
     suspend fun generateCodeOrAnalysis(prompt: String): String {
         val secrets = configStore.getSecrets()
-        if (firebasePermanentError == null) {
+        val errors = mutableListOf<String>()
+        if (secrets.groqApiKey.isNotBlank() && !isCircuitOpen("groq")) {
+            val (res, err) = callOpenAiCompatible(
+                url = "https://api.groq.com/openai/v1/chat/completions",
+                apiKey = secrets.groqApiKey,
+                model = "llama-3.3-70b-versatile",
+                systemPrompt = "You are an expert coder and creator coach.",
+                userPrompt = prompt,
+                temperature = 0.4
+            )
+            if (!res.isNullOrBlank()) {
+                recordLastErrorSafe("")
+                return res
+            }
+            tripCircuit("groq")
+            if (!err.isNullOrBlank()) errors.add("Groq: $err")
+        }
+        if (secrets.geminiApiKey.isNotBlank() && !isCircuitOpen("gemini")) {
+            val (res, err) = callGeminiDirectApi(secrets.geminiApiKey, null, prompt, temperature = 0.4)
+            if (!res.isNullOrBlank()) {
+                recordLastErrorSafe("")
+                return res
+            }
+            tripCircuit("gemini")
+            if (!err.isNullOrBlank()) errors.add("Gemini: $err")
+        }
+        if (secrets.openRouterApiKey.isNotBlank() && !isCircuitOpen("openrouter")) {
+            val (res, err) = callOpenAiCompatible(
+                url = "https://openrouter.ai/api/v1/chat/completions",
+                apiKey = secrets.openRouterApiKey,
+                model = "meta-llama/llama-3.3-70b-instruct:free",
+                systemPrompt = "You are an expert coder and creator coach.",
+                userPrompt = prompt,
+                temperature = 0.4
+            )
+            if (!res.isNullOrBlank()) {
+                recordLastErrorSafe("")
+                return res
+            }
+            tripCircuit("openrouter")
+            if (!err.isNullOrBlank()) errors.add("OpenRouter: $err")
+        }
+        if (firebasePermanentError == null && !isCircuitOpen("firebase")) {
             try {
                 val response = runWithFallback(strongPrimary, strongFallback) { model ->
                     val sb = StringBuilder()
@@ -462,7 +568,10 @@ Strict Output Rules:
                     }
                     sb.toString()
                 }
-                if (response.isNotBlank()) return response
+                if (response.isNotBlank()) {
+                    recordLastErrorSafe("")
+                    return response
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -470,24 +579,23 @@ Strict Output Rules:
                 if ("not initialized" in low || "app check" in low || "403" in low) {
                     firebasePermanentError = e.localizedMessage
                 }
-                if (secrets.geminiApiKey.isBlank() && secrets.groqApiKey.isBlank()) throw e
+                tripCircuit("firebase")
+                errors.add("Firebase: ${e.localizedMessage?.take(70)}")
             }
         }
-        if (secrets.geminiApiKey.isNotBlank()) {
-            val (res, err) = callGeminiDirectApi(secrets.geminiApiKey, null, prompt, temperature = 0.4)
-            if (!res.isNullOrBlank()) return res
-            if (secrets.groqApiKey.isBlank()) throw IllegalStateException(err ?: "Gemini Key failed")
-        }
-        if (secrets.groqApiKey.isNotBlank()) {
-            val res = callOpenAiCompatible("https://api.groq.com/openai/v1/chat/completions", secrets.groqApiKey, "llama-3.3-70b-versatile", "You are an expert coder and creator coach.", prompt, 0.4)
-            if (!res.isNullOrBlank()) return res
-        }
-        throw IllegalStateException("AI response available nahi hai — Settings > AI Providers check karo.")
+        val msg = errors.joinToString(" | ").ifBlank { "AI response available nahi hai — Settings > AI Providers check karo." }
+        recordLastErrorSafe(msg)
+        throw IllegalStateException(msg)
     }
 
     suspend fun generateVisionAnalysis(prompt: String, bitmap: Bitmap): String {
         val secrets = configStore.getSecrets()
-        if (firebasePermanentError == null) {
+        if (secrets.geminiApiKey.isNotBlank()) {
+            val (res, err) = callGeminiDirectApi(secrets.geminiApiKey, null, prompt, bitmap = bitmap, temperature = 0.4)
+            if (!res.isNullOrBlank()) return cleanAiReplyText(res)
+            recordLastErrorSafe("Gemini Vision: $err")
+        }
+        if (firebasePermanentError == null && !isCircuitOpen("firebase")) {
             val multimodal = content {
                 image(bitmap)
                 text(prompt)
@@ -504,25 +612,77 @@ Strict Output Rules:
                 if ("not initialized" in low || "app check" in low || "403" in low) {
                     firebasePermanentError = e.localizedMessage
                 }
-                if (secrets.geminiApiKey.isBlank()) throw e
+                tripCircuit("firebase")
             }
-        }
-        if (secrets.geminiApiKey.isNotBlank()) {
-            val (res, err) = callGeminiDirectApi(secrets.geminiApiKey, null, prompt, bitmap = bitmap, temperature = 0.4)
-            if (!res.isNullOrBlank()) return cleanAiReplyText(res)
-            throw IllegalStateException(err ?: "Gemini Key vision failed")
         }
         throw IllegalStateException("Vision model returned empty output.")
     }
 
     suspend fun generateAgentStep(prompt: String): String {
         val secrets = configStore.getSecrets()
+        val errors = mutableListOf<String>()
+        val agentSystemPrompt = "You are a UI control agent. Output ONE valid JSON object only, no markdown, no code fences."
+
+        // 1. Primary: Groq llama-3.3-70b-versatile
+        if (secrets.groqApiKey.isNotBlank() && !isCircuitOpen("groq")) {
+            val (res, err) = callOpenAiCompatible(
+                url = "https://api.groq.com/openai/v1/chat/completions",
+                apiKey = secrets.groqApiKey,
+                model = "llama-3.3-70b-versatile",
+                systemPrompt = agentSystemPrompt,
+                userPrompt = prompt,
+                temperature = 0.15
+            )
+            if (!res.isNullOrBlank()) {
+                clearCircuit("groq")
+                recordLastErrorSafe("")
+                return res
+            }
+            tripCircuit("groq")
+            if (!err.isNullOrBlank()) errors.add("Groq: $err")
+        }
+
+        // 2. Fallback: Gemini (gemini-2.5-flash)
+        if (secrets.geminiApiKey.isNotBlank() && !isCircuitOpen("gemini")) {
+            val (res, err) = callGeminiDirectApi(secrets.geminiApiKey, agentSystemPrompt, prompt, temperature = 0.15)
+            if (!res.isNullOrBlank()) {
+                clearCircuit("gemini")
+                recordLastErrorSafe("")
+                return res
+            }
+            tripCircuit("gemini")
+            if (!err.isNullOrBlank()) errors.add("Gemini: $err")
+        }
+
+        // 3. Fallback: OpenRouter
+        if (secrets.openRouterApiKey.isNotBlank() && !isCircuitOpen("openrouter")) {
+            val (res, err) = callOpenAiCompatible(
+                url = "https://openrouter.ai/api/v1/chat/completions",
+                apiKey = secrets.openRouterApiKey,
+                model = "meta-llama/llama-3.3-70b-instruct:free",
+                systemPrompt = agentSystemPrompt,
+                userPrompt = prompt,
+                temperature = 0.15
+            )
+            if (!res.isNullOrBlank()) {
+                clearCircuit("openrouter")
+                recordLastErrorSafe("")
+                return res
+            }
+            tripCircuit("openrouter")
+            if (!err.isNullOrBlank()) errors.add("OpenRouter: $err")
+        }
+
+        // 4. Last-resort Firebase AI fallback
         if (firebasePermanentError == null && !isCircuitOpen("firebase")) {
             try {
                 val res = runWithFallback(agentPrimary, agentFallback) { model ->
                     model.generateContent(prompt).text.orEmpty()
                 }
-                if (res.isNotBlank()) return res
+                if (res.isNotBlank()) {
+                    recordLastErrorSafe("")
+                    return res
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -531,43 +691,13 @@ Strict Output Rules:
                     firebasePermanentError = e.localizedMessage
                 }
                 tripCircuit("firebase")
-                if (secrets.geminiApiKey.isBlank() && secrets.groqApiKey.isBlank() && secrets.openRouterApiKey.isBlank()) {
-                    throw e
-                }
+                errors.add("Firebase: ${e.localizedMessage?.take(70)}")
             }
         }
-        if (secrets.geminiApiKey.isNotBlank()) {
-            val (res, err) = callGeminiDirectApi(secrets.geminiApiKey, null, prompt, temperature = 0.2)
-            if (!res.isNullOrBlank()) return res
-            if (secrets.groqApiKey.isBlank() && secrets.openRouterApiKey.isBlank()) {
-                throw IllegalStateException(err ?: "Gemini Key agent failed")
-            }
-        }
-        if (secrets.groqApiKey.isNotBlank() && !isCircuitOpen("groq")) {
-            val res = callOpenAiCompatible(
-                url = "https://api.groq.com/openai/v1/chat/completions",
-                apiKey = secrets.groqApiKey,
-                model = "llama-3.3-70b-versatile",
-                systemPrompt = "You are a UI control agent. Output ONE valid JSON object only, no markdown.",
-                userPrompt = prompt,
-                temperature = 0.2
-            )
-            if (!res.isNullOrBlank()) return res
-            tripCircuit("groq")
-        }
-        if (secrets.openRouterApiKey.isNotBlank() && !isCircuitOpen("openrouter")) {
-            val res = callOpenAiCompatible(
-                url = "https://openrouter.ai/api/v1/chat/completions",
-                apiKey = secrets.openRouterApiKey,
-                model = "meta-llama/llama-3.3-70b-instruct:free",
-                systemPrompt = "You are a UI control agent. Output ONE valid JSON object only, no markdown.",
-                userPrompt = prompt,
-                temperature = 0.2
-            )
-            if (!res.isNullOrBlank()) return res
-            tripCircuit("openrouter")
-        }
-        throw IllegalStateException("Agent model failed — Settings me AI Provider key check karo.")
+
+        val errSummary = errors.joinToString(" | ").ifBlank { "Agent model failed — Settings me AI Provider key check karo." }
+        recordLastErrorSafe(errSummary)
+        throw IllegalStateException(errSummary)
     }
 
     /**
@@ -579,6 +709,35 @@ Strict Output Rules:
         temperature: Double = 0.2
     ): String {
         val secrets = configStore.getSecrets()
+        if (secrets.groqApiKey.isNotBlank() && !isCircuitOpen("groq")) {
+            val (res, _) = callOpenAiCompatible(
+                url = "https://api.groq.com/openai/v1/chat/completions",
+                apiKey = secrets.groqApiKey,
+                model = "llama-3.3-70b-versatile",
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                temperature = temperature
+            )
+            if (!res.isNullOrBlank()) return res
+            tripCircuit("groq")
+        }
+        if (secrets.geminiApiKey.isNotBlank() && !isCircuitOpen("gemini")) {
+            val (res, _) = callGeminiDirectApi(secrets.geminiApiKey, systemPrompt, userPrompt, temperature = temperature)
+            if (!res.isNullOrBlank()) return res
+            tripCircuit("gemini")
+        }
+        if (secrets.openRouterApiKey.isNotBlank() && !isCircuitOpen("openrouter")) {
+            val (res, _) = callOpenAiCompatible(
+                url = "https://openrouter.ai/api/v1/chat/completions",
+                apiKey = secrets.openRouterApiKey,
+                model = "meta-llama/llama-3.3-70b-instruct:free",
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                temperature = temperature
+            )
+            if (!res.isNullOrBlank()) return res
+            tripCircuit("openrouter")
+        }
         val combinedPrompt = "$systemPrompt\n\n$userPrompt"
         if (firebasePermanentError == null && !isCircuitOpen("firebase")) {
             try {
@@ -595,34 +754,6 @@ Strict Output Rules:
                 }
                 tripCircuit("firebase")
             }
-        }
-        if (secrets.geminiApiKey.isNotBlank()) {
-            val (res, _) = callGeminiDirectApi(secrets.geminiApiKey, systemPrompt, userPrompt, temperature = temperature)
-            if (!res.isNullOrBlank()) return res
-        }
-        if (secrets.groqApiKey.isNotBlank() && !isCircuitOpen("groq")) {
-            val res = callOpenAiCompatible(
-                url = "https://api.groq.com/openai/v1/chat/completions",
-                apiKey = secrets.groqApiKey,
-                model = "llama-3.3-70b-versatile",
-                systemPrompt = systemPrompt,
-                userPrompt = userPrompt,
-                temperature = temperature
-            )
-            if (!res.isNullOrBlank()) return res
-            tripCircuit("groq")
-        }
-        if (secrets.openRouterApiKey.isNotBlank() && !isCircuitOpen("openrouter")) {
-            val res = callOpenAiCompatible(
-                url = "https://openrouter.ai/api/v1/chat/completions",
-                apiKey = secrets.openRouterApiKey,
-                model = "meta-llama/llama-3.3-70b-instruct:free",
-                systemPrompt = systemPrompt,
-                userPrompt = userPrompt,
-                temperature = temperature
-            )
-            if (!res.isNullOrBlank()) return res
-            tripCircuit("openrouter")
         }
         return ""
     }
@@ -800,16 +931,15 @@ Strict Output Rules:
                         !lower.contains("veo") &&
                         !lower.contains("tts") &&
                         !lower.contains("1.0") &&
-                        !lower.contains("1.5") &&
-                        !lower.contains("2.0") &&
-                        !lower.contains("2.5")
+                        !lower.contains("1.5")
                     ) {
                         list.add(rawName)
                     }
                 }
                 list.sortedWith(
                     compareBy<String>(
-                        { !(it.contains("flash-lite", true) || it.contains("hydrogen", true)) },
+                        { !it.contains("2.5-flash", true) },
+                        { !it.contains("flash-lite", true) },
                         { !it.contains("flash", true) },
                         { it.contains("exp", true) }
                     ).thenByDescending { it }
@@ -818,11 +948,10 @@ Strict Output Rules:
         }.getOrDefault(emptyList())
 
         val defaults = listOf(
-            "gemini-3.5-flash-lite",
-            "gemini-4-hydrogen",
-            "gemini-3.8-flash",
-            "gemini-3-flash-preview",
-            "gemini-3.1-flash-lite-preview"
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-2.0-flash",
+            "gemini-2.0-flash-lite"
         )
         val merged = (if (discovered.isNotEmpty()) discovered + defaults else defaults).distinct().take(6)
         if (discovered.isNotEmpty()) {
@@ -1033,8 +1162,10 @@ Strict Output Rules:
         systemPrompt: String,
         userPrompt: String,
         temperature: Double
-    ): String? = withContext(Dispatchers.IO) {
+    ): Pair<String?, String?> = withContext(Dispatchers.IO) {
         try {
+            val cleanKey = apiKey.replace(Regex("[\\s\"']"), "").trim()
+            if (cleanKey.isBlank()) return@withContext null to "API key empty"
             val payload = JSONObject().apply {
                 put("model", model)
                 put("temperature", temperature)
@@ -1045,55 +1176,33 @@ Strict Output Rules:
             }
             val req = Request.Builder()
                 .url(url)
-                .header("Authorization", "Bearer $apiKey")
+                .header("Authorization", "Bearer $cleanKey")
                 .header("Content-Type", "application/json")
                 .post(payload.toString().toRequestBody("application/json".toMediaType()))
                 .build()
             httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext null
-                val json = JSONObject(resp.body?.string().orEmpty())
-                json.optJSONArray("choices")
+                val rawBody = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val errDetail = runCatching {
+                        JSONObject(rawBody).optJSONObject("error")?.optString("message")
+                    }.getOrNull().orEmpty().ifBlank { "HTTP ${resp.code}" }
+                    return@withContext null to "HTTP ${resp.code}: ${errDetail.take(100)}"
+                }
+                val json = JSONObject(rawBody)
+                val content = json.optJSONArray("choices")
                     ?.optJSONObject(0)
                     ?.optJSONObject("message")
                     ?.optString("content")
+                if (!content.isNullOrBlank()) content to null else null to "Empty response"
             }
-        } catch (_: Exception) {
-            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null to (e.localizedMessage ?: "Network error")
         }
     }
 
-    fun extractFirstJson(raw: String): JSONObject? {
-        var i = 0
-        while (i < raw.length) {
-            if (raw[i] == '{') {
-                var depth = 0
-                var inString = false
-                var escapeNext = false
-                for (j in i until raw.length) {
-                    val c = raw[j]
-                    if (escapeNext) {
-                        escapeNext = false
-                    } else if (c == '\\' && inString) {
-                        escapeNext = true
-                    } else if (c == '"') {
-                        inString = !inString
-                    } else if (!inString) {
-                        if (c == '{') depth++
-                        else if (c == '}') {
-                            depth--
-                            if (depth == 0) {
-                                val parsed = runCatching { JSONObject(raw.substring(i, j + 1)) }.getOrNull()
-                                if (parsed != null) return parsed
-                                break
-                            }
-                        }
-                    }
-                }
-            }
-            i++
-        }
-        return null
-    }
+    fun extractFirstJson(raw: String): JSONObject? = extractFirstJsonStatic(raw)
 
     private suspend fun drainCompleteSentences(
         buffer: StringBuilder,

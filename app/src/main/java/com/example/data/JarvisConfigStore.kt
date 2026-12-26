@@ -69,7 +69,10 @@ data class JarvisRuntimeConfig(
     val allowedControlPackages: Set<String> = emptySet(),
     val allowedControlCategories: Set<String> = emptySet(),
     val blockedControlPackages: Set<String> = emptySet(),
-    val gestureModeEnabled: Boolean = false
+    val gestureModeEnabled: Boolean = false,
+    val gestureWakeWord: String = "OPEN_PALM",
+    val gestureWakeRequired: Boolean = true,
+    val gestureCursorEnabled: Boolean = true
 )
 
 data class JarvisSecrets(
@@ -150,6 +153,9 @@ class JarvisConfigStore(context: Context) {
         val ALLOWED_CONTROL_CATEGORIES = stringPreferencesKey("allowed_control_categories")
         val BLOCKED_CONTROL_PACKAGES = stringPreferencesKey("blocked_control_packages")
         val GESTURE_MODE_ENABLED = booleanPreferencesKey("gesture_mode_enabled")
+        val GESTURE_WAKE_WORD = stringPreferencesKey("gesture_wake_word")
+        val GESTURE_WAKE_REQUIRED = booleanPreferencesKey("gesture_wake_required")
+        val GESTURE_CURSOR_ENABLED = booleanPreferencesKey("gesture_cursor_enabled")
     }
 
     val configFlow: Flow<JarvisRuntimeConfig> = appContext.jarvisDataStore.data
@@ -215,7 +221,10 @@ class JarvisConfigStore(context: Context) {
             allowedControlPackages = decodeCsvSet(p[Keys.ALLOWED_CONTROL_PACKAGES]),
             allowedControlCategories = decodeCsvSet(p[Keys.ALLOWED_CONTROL_CATEGORIES]),
             blockedControlPackages = decodeCsvSet(p[Keys.BLOCKED_CONTROL_PACKAGES]),
-            gestureModeEnabled = p[Keys.GESTURE_MODE_ENABLED] ?: false
+            gestureModeEnabled = p[Keys.GESTURE_MODE_ENABLED] ?: false,
+            gestureWakeWord = p[Keys.GESTURE_WAKE_WORD] ?: "OPEN_PALM",
+            gestureWakeRequired = p[Keys.GESTURE_WAKE_REQUIRED] ?: true,
+            gestureCursorEnabled = p[Keys.GESTURE_CURSOR_ENABLED] ?: true
         )
     }
 
@@ -279,6 +288,9 @@ class JarvisConfigStore(context: Context) {
             p[Keys.ALLOWED_CONTROL_CATEGORIES] = updated.allowedControlCategories.joinToString(",")
             p[Keys.BLOCKED_CONTROL_PACKAGES] = updated.blockedControlPackages.joinToString(",")
             p[Keys.GESTURE_MODE_ENABLED] = updated.gestureModeEnabled
+            p[Keys.GESTURE_WAKE_WORD] = updated.gestureWakeWord
+            p[Keys.GESTURE_WAKE_REQUIRED] = updated.gestureWakeRequired
+            p[Keys.GESTURE_CURSOR_ENABLED] = updated.gestureCursorEnabled
         }
         syncFilesDirJson(updated)
     }
