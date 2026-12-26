@@ -207,7 +207,9 @@ class HandGestureStateMachine(
         val pinchThreshold = minOf(pinchAbsThreshold, palmScale * pinchRatioThreshold)
 
         val pinchDist = dist(thumbTip, indexTip)
-        val isPinchPose = pinchDist < pinchThreshold && !(middleCurl && ringCurl && pinkyCurl)
+        val indexOutOfPalm = dist(wrist, indexTip) > dist(wrist, landmarks[5]) * 1.08f
+        val allFiveCurled = thumbCurl && indexCurl && middleCurl && ringCurl && pinkyCurl
+        val isPinchPose = pinchDist < pinchThreshold && indexOutOfPalm && !allFiveCurled
 
         val middlePinchDist = dist(thumbTip, middleTip)
         val isMiddlePinchPose = !isPinchPose &&
@@ -216,7 +218,7 @@ class HandGestureStateMachine(
             indexExt && ringCurl && pinkyCurl
 
         val isOpenPalmPose = thumbExt && indexExt && middleExt && ringExt && pinkyExt && !isPinchPose
-        val isClosedFistPose = thumbCurl && indexCurl && middleCurl && ringCurl && pinkyCurl
+        val isClosedFistPose = allFiveCurled
 
         val isPeacePose = !thumbExt && indexExt && middleExt && ringCurl && pinkyCurl && !isPinchPose
         val isThreeFingersPose = !thumbExt && indexExt && middleExt && ringExt && pinkyCurl
@@ -416,8 +418,8 @@ class HandGestureStateMachine(
             shakaStartMs = -1L
         }
 
-        // 9. Pointing Index Swipes (Index extended, other fingers curled, within 400ms)
-        if (indexExt && middleCurl && ringCurl && pinkyCurl) {
+        // 9. Pointing Index Swipes (Index extended while ring & pinky not extended, within 450ms)
+        if (indexExt && !ringExt && !pinkyExt && !isOpenPalmPose && !isClosedFistPose) {
             swipeSamples.addLast(MotionSample(nowMs, indexTip.x, indexTip.y))
             while (swipeSamples.isNotEmpty() && nowMs - swipeSamples.first().timeMs > swipeWindowMs) {
                 swipeSamples.removeFirst()
@@ -575,10 +577,10 @@ class HandGestureStateMachine(
         const val WAVE_WINDOW_MS = 950L
         const val WAVE_MIN_SWING_X = 0.08f
         const val WAVE_REQUIRED_SWINGS = 3
-        const val DEFAULT_SWIPE_WINDOW_MS = 400L
-        const val DEFAULT_SWIPE_THRESHOLD = 0.22f
-        const val DEFAULT_PINCH_PALM_RATIO = 0.30f
-        const val DEFAULT_PINCH_ABS_THRESHOLD = 0.065f
+        const val DEFAULT_SWIPE_WINDOW_MS = 450L
+        const val DEFAULT_SWIPE_THRESHOLD = 0.17f
+        const val DEFAULT_PINCH_PALM_RATIO = 0.34f
+        const val DEFAULT_PINCH_ABS_THRESHOLD = 0.075f
         const val DEFAULT_COOLDOWN_MS = 1200L
         const val DEFAULT_WAKE_UNLOCK_DURATION_MS = 45_000L
     }
@@ -591,7 +593,7 @@ class HandGestureAnalyzer(
     context: Context,
     private val isFrontCamera: Boolean = true,
     wakePreset: GestureWakePreset = GestureWakePreset.OPEN_PALM,
-    wakeWordRequired: Boolean = true,
+    wakeWordRequired: Boolean = false,
     private val onHandPresenceChanged: (Boolean) -> Unit,
     private val onCursorUpdated: (Float, Float, Boolean) -> Unit = { _, _, _ -> },
     private val onGestureTriggered: (TouchlessGestureAction) -> Unit,
@@ -635,9 +637,9 @@ class HandGestureAnalyzer(
                 .setBaseOptions(baseOptions)
                 .setRunningMode(RunningMode.LIVE_STREAM)
                 .setNumHands(1)
-                .setMinHandDetectionConfidence(0.55f)
-                .setMinHandPresenceConfidence(0.55f)
-                .setMinTrackingConfidence(0.55f)
+                .setMinHandDetectionConfidence(0.42f)
+                .setMinHandPresenceConfidence(0.42f)
+                .setMinTrackingConfidence(0.42f)
                 .setResultListener { result, _ -> handleMediaPipeResult(result) }
                 .setErrorListener { error ->
                     Log.w(TAG, "MediaPipe HandLandmarker error: ${error.message}")
@@ -658,15 +660,14 @@ class HandGestureAnalyzer(
             val landmarker = handLandmarker ?: return
 
             val now = SystemClock.uptimeMillis()
-            // Throttle frame inference (~12-14 FPS) to minimize battery & CPU load
+            // Throttle frame inference (~11 FPS) to minimize battery & CPU load
             if (now - lastProcessedFrameMs < MIN_FRAME_INTERVAL_MS) return
             lastProcessedFrameMs = now
 
             val rawBitmap = imageProxy.toBitmap()
-            val uprightBitmap = orientBitmapForFrontAnalysis(
+            val uprightBitmap = rotateBitmapIfNeeded(
                 source = rawBitmap,
-                rotationDegrees = imageProxy.imageInfo.rotationDegrees,
-                mirrorHorizontal = isFrontCamera
+                rotationDegrees = imageProxy.imageInfo.rotationDegrees
             )
             if (uprightBitmap !== rawBitmap && !rawBitmap.isRecycled) {
                 rawBitmap.recycle()
@@ -687,7 +688,9 @@ class HandGestureAnalyzer(
     private fun handleMediaPipeResult(result: HandLandmarkerResult) {
         if (isClosed.get()) return
         val firstHand = result.landmarks().firstOrNull()?.map { lm ->
-            LandmarkPoint(x = lm.x(), y = lm.y(), z = lm.z())
+            // Mirror X mathematically for front camera so moving hand right moves X toward 1.0 without extra bitmap copies
+            val mirroredX = if (isFrontCamera) (1f - lm.x()) else lm.x()
+            LandmarkPoint(x = mirroredX, y = lm.y(), z = lm.z())
         }
         val nowMs = SystemClock.uptimeMillis()
         val pointer = stateMachine.computePointerNorm(firstHand)
@@ -707,20 +710,13 @@ class HandGestureAnalyzer(
         }
     }
 
-    private fun orientBitmapForFrontAnalysis(
+    private fun rotateBitmapIfNeeded(
         source: Bitmap,
-        rotationDegrees: Int,
-        mirrorHorizontal: Boolean
+        rotationDegrees: Int
     ): Bitmap {
-        if (rotationDegrees == 0 && !mirrorHorizontal) return source
+        if (rotationDegrees == 0) return source
         val matrix = Matrix().apply {
-            if (rotationDegrees != 0) {
-                postRotate(rotationDegrees.toFloat())
-            }
-            if (mirrorHorizontal) {
-                // Mirror horizontally so moving your physical hand right moves X toward 1.0
-                postScale(-1f, 1f)
-            }
+            postRotate(rotationDegrees.toFloat())
         }
         return try {
             Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, false)
@@ -743,6 +739,6 @@ class HandGestureAnalyzer(
     companion object {
         private const val TAG = "HandGestureAnalyzer"
         const val MODEL_ASSET_PATH = "hand_landmarker.task"
-        private const val MIN_FRAME_INTERVAL_MS = 72L
+        private const val MIN_FRAME_INTERVAL_MS = 85L
     }
 }

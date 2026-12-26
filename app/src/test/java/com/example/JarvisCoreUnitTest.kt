@@ -501,7 +501,7 @@ class JarvisCoreUnitTest {
                 cfg
             )
         )
-        // Blocked per-app package overrides category allowance
+        // Blocked per-app package overrides universal allowance
         assertTrue(
             !com.example.automation.AppControlRegistry.isPackageAllowed(
                 "org.telegram.messenger",
@@ -509,12 +509,15 @@ class JarvisCoreUnitTest {
                 cfg
             )
         )
-        // Explicit per-app package allowance works
+        // Universal compatibility: any arbitrary app/category is allowed without checkboxes
         assertTrue(
             com.example.automation.AppControlRegistry.isPackageAllowed(
-                "com.custom.streamer",
-                com.example.automation.AppControlCategory.VIDEO,
-                cfg
+                "com.any.unknown.app",
+                com.example.automation.AppControlCategory.SHOPPING_FOOD,
+                com.example.data.JarvisRuntimeConfig(
+                    allowedControlCategories = emptySet(),
+                    allowedControlPackages = emptySet()
+                )
             )
         )
         // Self & neutral system packages remain allowed
@@ -613,6 +616,35 @@ class JarvisCoreUnitTest {
         val tap = pinchFired as com.example.gesture.TouchlessGestureAction.PinchTapOrMedia
         assertTrue(kotlin.math.abs(tap.cursorX - 0.60f) < 0.02f)
         assertTrue(kotlin.math.abs(tap.cursorY - 0.40f) < 0.02f)
+
+        // 6. Natural OK-pinch with middle/ring/pinky curled also registers PinchTapOrMedia
+        val curledPinch = syntheticCurledPinchLandmarks(cursorX = 0.42f, cursorY = 0.35f)
+        assertEquals(null, sm.processLandmarks(curledPinch, nowMs = 15000L).second)
+        val curledFired = sm.processLandmarks(curledPinch, nowMs = 15090L).second
+        assertTrue(curledFired is com.example.gesture.TouchlessGestureAction.PinchTapOrMedia)
+
+        // 7. Cursor stream stays decoupled from OrbSnapshot to prevent UI lag
+        com.example.orb.OrbStateBus.setGestureModeStatus(enabled = true, handDetected = true)
+        val beforeSnap = com.example.orb.OrbStateBus.state.value
+        com.example.orb.OrbStateBus.updateGestureCursor(0.33f, 0.44f, isPinching = true)
+        assertEquals(beforeSnap, com.example.orb.OrbStateBus.state.value)
+        assertEquals(0.33f, com.example.orb.OrbStateBus.cursorState.value.cursorX)
+        assertEquals(0.44f, com.example.orb.OrbStateBus.cursorState.value.cursorY)
+        assertTrue(com.example.orb.OrbStateBus.cursorState.value.visible)
+        assertTrue(com.example.orb.OrbStateBus.cursorState.value.isPinching)
+        com.example.orb.OrbStateBus.setGestureModeStatus(enabled = false, handDetected = false)
+        com.example.orb.OrbStateBus.updateGestureCursor(0.5f, 0.5f, isPinching = false)
+    }
+
+    private fun syntheticCurledPinchLandmarks(cursorX: Float, cursorY: Float): List<com.example.gesture.LandmarkPoint> {
+        val lm = syntheticClosedFistLandmarks().toMutableList()
+        // Index extended forward toward pinch point while middle/ring/pinky remain curled
+        lm[5] = com.example.gesture.LandmarkPoint(cursorX - 0.05f, cursorY + 0.16f)
+        lm[6] = com.example.gesture.LandmarkPoint(cursorX - 0.03f, cursorY + 0.09f)
+        lm[7] = com.example.gesture.LandmarkPoint(cursorX - 0.01f, cursorY + 0.04f)
+        lm[8] = com.example.gesture.LandmarkPoint(cursorX + 0.005f, cursorY)
+        lm[4] = com.example.gesture.LandmarkPoint(cursorX - 0.005f, cursorY)
+        return lm
     }
 
     private fun syntheticOpenPalmLandmarks(): List<com.example.gesture.LandmarkPoint> {

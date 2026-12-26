@@ -63,10 +63,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.configureAppCheck
-import com.example.automation.AppControlRegistry
 import com.example.data.JarvisConfigStore
-import com.example.service.JarvisService
-import com.example.ui.AppControlSheetScreen
 import com.example.ui.ChatScreen
 import com.example.ui.CreatorAndToolsScreen
 import com.example.ui.HomeScreen
@@ -171,27 +168,6 @@ fun JarvisRootShell(viewModel: JarvisViewModel) {
     val pendingGuestApproval by viewModel.pendingGuestApproval.collectAsStateWithLifecycle()
     val sosCountdown by viewModel.sosCountdown.collectAsStateWithLifecycle()
     val crashBanner by viewModel.crashLogBanner.collectAsStateWithLifecycle()
-    val showAppControlSheet by viewModel.showAppControlSheet.collectAsStateWithLifecycle()
-    val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
-    val highlightedControlCategory by viewModel.highlightedControlCategory.collectAsStateWithLifecycle()
-    val appControlPromptMessage by viewModel.appControlPromptMessage.collectAsStateWithLifecycle()
-
-    if (showAppControlSheet) {
-        AppControlSheetScreen(
-            installedApps = installedApps,
-            config = config,
-            highlightedCategory = highlightedControlCategory,
-            promptMessage = appControlPromptMessage,
-            onTogglePackage = { pkg, cat -> viewModel.toggleAppControlPackage(pkg, cat) },
-            onToggleCategory = { cat, en -> viewModel.toggleAppControlCategory(cat, en) },
-            onSelectAll = { viewModel.selectAllControlApps() },
-            onClearAll = { viewModel.clearAllControlApps() },
-            onRefreshApps = { viewModel.loadInstalledApps() },
-            onClose = { viewModel.dismissAppControlSheet() },
-            modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
-        )
-        return
-    }
 
     if (showSettings) {
         val secrets by viewModel.secrets.collectAsStateWithLifecycle()
@@ -235,18 +211,11 @@ fun JarvisRootShell(viewModel: JarvisViewModel) {
                     title = {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Column {
-                                Text(
-                                    text = config.title,
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = "System for Automated Interface Management",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = JarvisTextMuted
-                                )
-                            }
+                            Text(
+                                text = config.title,
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
                         }
                     },
                     actions = {
@@ -346,19 +315,14 @@ fun JarvisRootShell(viewModel: JarvisViewModel) {
                     when (selectedTab) {
                         0 -> {
                             val orbState by viewModel.orbState.collectAsStateWithLifecycle()
-                            val overlay by viewModel.overlaySettings.collectAsStateWithLifecycle()
-                            val liveScreen by viewModel.liveScreen.collectAsStateWithLifecycle()
                             val messages by viewModel.chatMessages.collectAsStateWithLifecycle()
                             val isListeningActive by viewModel.isListeningActive.collectAsStateWithLifecycle()
-                            val isTraining by viewModel.isTraining.collectAsStateWithLifecycle()
                             val voskProgress by viewModel.voskProgress.collectAsStateWithLifecycle()
                             HomeScreen(
                                 orbState = orbState,
                                 config = config,
-                                liveScreen = liveScreen,
                                 messages = messages,
                                 isRunning = isListeningActive,
-                                isTraining = isTraining,
                                 voskProgress = voskProgress,
                                 onOrbTap = {
                                     if (viewModel.isSpeaking.value) viewModel.onOrbTapped()
@@ -371,15 +335,6 @@ fun JarvisRootShell(viewModel: JarvisViewModel) {
                                         ensureMicThen { viewModel.toggleAssistantService() }
                                     }
                                 },
-                                onToggleOverlay = {
-                                    if (!overlay.enabled && !android.provider.Settings.canDrawOverlays(context)) {
-                                        showSettings = true
-                                    } else {
-                                        viewModel.updateOverlay { it.copy(enabled = !it.enabled) }
-                                    }
-                                },
-                                onStartTraining = { viewModel.startWatchAndLearnTraining("") },
-                                onStopTraining = { viewModel.stopAndSaveTraining("", "") },
                                 onRevokeGuest = { viewModel.revokeGuestPermission() },
                                 onToggleGestureMode = {
                                     val nextEnable = !(config.gestureModeEnabled || com.example.gesture.GestureService.isRunning)
@@ -402,11 +357,6 @@ fun JarvisRootShell(viewModel: JarvisViewModel) {
                             val liveScreen by viewModel.liveScreen.collectAsStateWithLifecycle()
                             val phoneHealth by viewModel.phoneHealth.collectAsStateWithLifecycle()
                             val triggers by viewModel.triggers.collectAsStateWithLifecycle()
-                            val allowedCount = remember(installedApps, config) {
-                                installedApps.count {
-                                    AppControlRegistry.isPackageAllowed(it.packageName, it.category, config, context.packageName)
-                                }
-                            }
                             TrainAndMonitorScreen(
                                 isTraining = isTraining,
                                 recordedSteps = recordedSteps,
@@ -420,10 +370,7 @@ fun JarvisRootShell(viewModel: JarvisViewModel) {
                                 onReplayTask = { viewModel.replayTrainedTask(it) },
                                 onDeleteTask = { viewModel.deleteTrainedTask(it) },
                                 onAddTrigger = { ev, match, say -> viewModel.addTriggerRule(ev, match, say) },
-                                onToggleTrigger = { id, en -> viewModel.toggleTriggerRule(id, en) },
-                                allowedControlAppsCount = allowedCount,
-                                totalInstalledAppsCount = installedApps.size,
-                                onOpenAppControl = { viewModel.openAppControlSheet() }
+                                onToggleTrigger = { id, en -> viewModel.toggleTriggerRule(id, en) }
                             )
                         }
                         else -> {

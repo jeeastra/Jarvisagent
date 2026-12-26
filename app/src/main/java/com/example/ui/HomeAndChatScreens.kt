@@ -24,11 +24,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.RemoveRedEye
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -59,14 +57,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.accessibility.LiveScreenState
 import com.example.data.ChatMessageEntity
 import com.example.data.JarvisRuntimeConfig
 import com.example.orb.JarvisOrbCanvas
 import com.example.orb.OrbSnapshot
 import com.example.ui.theme.JarvisBackground
 import com.example.ui.theme.JarvisDanger
-import com.example.ui.theme.JarvisOrange
 import com.example.ui.theme.JarvisOrangeDim
 import com.example.ui.theme.JarvisSuccess
 import com.example.ui.theme.JarvisSurface
@@ -78,16 +74,11 @@ import com.example.ui.theme.JarvisWarning
 fun HomeScreen(
     orbState: OrbSnapshot,
     config: JarvisRuntimeConfig,
-    liveScreen: LiveScreenState,
     messages: List<ChatMessageEntity>,
     isRunning: Boolean,
-    isTraining: Boolean,
     voskProgress: String?,
     onOrbTap: () -> Unit,
     onToggleStartStop: () -> Unit,
-    onToggleOverlay: () -> Unit,
-    onStartTraining: () -> Unit,
-    onStopTraining: () -> Unit,
     onRevokeGuest: () -> Unit = {},
     onToggleGestureMode: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -96,156 +87,25 @@ fun HomeScreen(
         modifier = modifier
             .fillMaxSize()
             .background(JarvisBackground)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 20.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Telemetry strip: live screen awareness + gesture control pill + floating orb pill
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = JarvisSurface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-            ) {
-                Text(
-                    text = "SCREEN: ${liveScreen.appLabel.take(14)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = JarvisTextMuted,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                )
-            }
-
+        if (config.speakerGuardEnabled && config.ownerVoiceEnrolled && config.guestPermissionGranted) {
             AssistChip(
-                onClick = onToggleGestureMode,
-                modifier = Modifier.testTag("toggle_gesture_mode_chip"),
+                onClick = onRevokeGuest,
+                modifier = Modifier.testTag("revoke_guest_chip"),
                 label = {
                     Text(
-                        text = when {
-                            orbState.gestureModeActive && orbState.handDetected && orbState.gestureWakeUnlocked ->
-                                "HAND: UNLOCKED"
-                            orbState.gestureModeActive && orbState.handDetected ->
-                                "HAND: LOCKED"
-                            orbState.gestureModeActive ->
-                                "GESTURE: ON"
-                            else -> "GESTURE: OFF"
-                        },
+                        text = "GUEST MODE • TAP TO REVOKE",
                         style = MaterialTheme.typography.labelSmall
                     )
                 },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Default.PanTool,
-                        contentDescription = "Touchless Hand Gesture Mode Toggle",
-                        modifier = Modifier.size(16.dp)
-                    )
-                },
                 colors = AssistChipDefaults.assistChipColors(
-                    containerColor = when {
-                        orbState.gestureModeActive && orbState.handDetected && orbState.gestureWakeUnlocked ->
-                            JarvisSuccess.copy(alpha = 0.22f)
-                        orbState.gestureModeActive && orbState.handDetected ->
-                            JarvisWarning.copy(alpha = 0.22f)
-                        orbState.gestureModeActive ->
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-                        else -> JarvisSurface
-                    },
-                    labelColor = when {
-                        orbState.gestureModeActive && orbState.handDetected && orbState.gestureWakeUnlocked -> JarvisSuccess
-                        orbState.gestureModeActive && orbState.handDetected -> JarvisWarning
-                        orbState.gestureModeActive -> MaterialTheme.colorScheme.primary
-                        else -> JarvisTextMuted
-                    },
-                    leadingIconContentColor = when {
-                        orbState.gestureModeActive && orbState.handDetected && orbState.gestureWakeUnlocked -> JarvisSuccess
-                        orbState.gestureModeActive && orbState.handDetected -> JarvisWarning
-                        orbState.gestureModeActive -> MaterialTheme.colorScheme.primary
-                        else -> JarvisTextMuted
-                    }
+                    containerColor = JarvisWarning.copy(alpha = 0.14f),
+                    labelColor = JarvisWarning
                 )
             )
-
-            AssistChip(
-                onClick = onToggleOverlay,
-                modifier = Modifier.testTag("toggle_floating_orb_chip"),
-                label = {
-                    Text(
-                        text = if (config.overlay.enabled) "FLOAT SQUARE: ON" else "FLOAT SQUARE: OFF",
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Default.Layers,
-                        contentDescription = "Floating Square Overlay Toggle",
-                        modifier = Modifier.size(16.dp)
-                    )
-                },
-                colors = AssistChipDefaults.assistChipColors(
-                    containerColor = if (config.overlay.enabled) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else JarvisSurface,
-                    labelColor = if (config.overlay.enabled) MaterialTheme.colorScheme.primary else JarvisTextMuted,
-                    leadingIconContentColor = if (config.overlay.enabled) MaterialTheme.colorScheme.primary else JarvisTextMuted
-                )
-            )
-        }
-
-        if (config.speakerGuardEnabled && config.ownerVoiceEnrolled) {
             Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center
-            ) {
-                when {
-                    config.guestPermissionGranted -> {
-                        AssistChip(
-                            onClick = onRevokeGuest,
-                            modifier = Modifier.testTag("revoke_guest_chip"),
-                            label = {
-                                Text(
-                                    text = "GUEST APPROVED (LIMITED) • TAP TO REVOKE",
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            },
-                            colors = AssistChipDefaults.assistChipColors(
-                                containerColor = JarvisWarning.copy(alpha = 0.14f),
-                                labelColor = JarvisWarning
-                            )
-                        )
-                    }
-                    orbState.activeSpeaker == com.example.voice.SpeakerIdentity.GUEST -> {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = JarvisDanger.copy(alpha = 0.14f),
-                            border = BorderStroke(1.dp, JarvisDanger)
-                        ) {
-                            Text(
-                                text = "VOICE GUARD: GUEST LOCKED (${(orbState.lastSpeakerScore * 100).toInt()}%)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = JarvisDanger,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                    else -> {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = JarvisSuccess.copy(alpha = 0.12f),
-                            border = BorderStroke(1.dp, JarvisSuccess.copy(alpha = 0.55f))
-                        ) {
-                            Text(
-                                text = "VOICE GUARD: BOSS VERIFIED",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = JarvisSuccess,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                }
-            }
         }
 
         // Expressive SAIM Eyes inside rounded-corner black square (identical to overlay)
@@ -325,34 +185,28 @@ fun HomeScreen(
             )
         }
 
-        // Compact latest chat bubbles
-        if (config.showChatOnHome && messages.isNotEmpty()) {
+        // Compact latest single reply preview
+        val lastMessage = messages.lastOrNull()
+        if (config.showChatOnHome && lastMessage != null) {
             Spacer(modifier = Modifier.height(10.dp))
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                messages.takeLast(2).forEach { msg ->
-                    ChatBubbleCard(msg = msg)
-                }
-            }
+            ChatBubbleCard(msg = lastMessage)
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
-        // Primary Action Row: Big START/STOP + Watch & Learn Quick Toggle
+        // Clean Primary Controls: Wake Toggle + Hand Gesture Toggle
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Button(
                 onClick = onToggleStartStop,
                 modifier = Modifier
-                    .weight(1.3f)
+                    .weight(1f)
                     .height(54.dp)
                     .testTag("start_stop_button"),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (isRunning) JarvisDanger else MaterialTheme.colorScheme.primary,
                     contentColor = JarvisBackground
@@ -362,39 +216,59 @@ fun HomeScreen(
                     imageVector = if (isRunning) Icons.Default.Stop else Icons.Default.PlayArrow,
                     contentDescription = if (isRunning) "Stop Wake Word" else "Start Wake Word"
                 )
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (isRunning) "WAKE ON • STOP" else "START WAKE",
+                    text = if (isRunning) "WAKE ON" else "START WAKE",
                     style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
                 )
             }
 
             OutlinedButton(
-                onClick = { if (isTraining) onStopTraining() else onStartTraining() },
+                onClick = onToggleGestureMode,
                 modifier = Modifier
                     .weight(1f)
                     .height(54.dp)
-                    .testTag("quick_train_button"),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, if (isTraining) JarvisSuccess else MaterialTheme.colorScheme.outline)
+                    .testTag("toggle_gesture_mode_chip"),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(
+                    width = 1.2.dp,
+                    color = when {
+                        orbState.gestureModeActive && orbState.handDetected -> JarvisSuccess
+                        orbState.gestureModeActive -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.outlineVariant
+                    }
+                )
             ) {
                 Icon(
-                    imageVector = Icons.Default.RemoveRedEye,
-                    contentDescription = "Watch and Learn",
-                    tint = if (isTraining) JarvisSuccess else MaterialTheme.colorScheme.primary,
+                    imageVector = Icons.Default.PanTool,
+                    contentDescription = "Touchless Gesture Mode",
+                    tint = when {
+                        orbState.gestureModeActive && orbState.handDetected -> JarvisSuccess
+                        orbState.gestureModeActive -> MaterialTheme.colorScheme.primary
+                        else -> JarvisTextMuted
+                    },
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (isTraining) "SAVE TASK" else "TEACH ME",
+                    text = when {
+                        orbState.gestureModeActive && orbState.handDetected -> "HAND ACTIVE"
+                        orbState.gestureModeActive -> "GESTURE ON"
+                        else -> "GESTURES"
+                    },
                     style = MaterialTheme.typography.labelLarge,
-                    color = if (isTraining) JarvisSuccess else MaterialTheme.colorScheme.primary,
+                    color = when {
+                        orbState.gestureModeActive && orbState.handDetected -> JarvisSuccess
+                        orbState.gestureModeActive -> MaterialTheme.colorScheme.primary
+                        else -> JarvisTextMuted
+                    },
                     maxLines = 1
                 )
             }
         }
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(6.dp))
     }
 }
 

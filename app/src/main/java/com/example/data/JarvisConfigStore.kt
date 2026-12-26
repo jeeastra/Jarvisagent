@@ -71,7 +71,7 @@ data class JarvisRuntimeConfig(
     val blockedControlPackages: Set<String> = emptySet(),
     val gestureModeEnabled: Boolean = false,
     val gestureWakeWord: String = "OPEN_PALM",
-    val gestureWakeRequired: Boolean = true,
+    val gestureWakeRequired: Boolean = false,
     val gestureCursorEnabled: Boolean = true
 )
 
@@ -223,7 +223,7 @@ class JarvisConfigStore(context: Context) {
             blockedControlPackages = decodeCsvSet(p[Keys.BLOCKED_CONTROL_PACKAGES]),
             gestureModeEnabled = p[Keys.GESTURE_MODE_ENABLED] ?: false,
             gestureWakeWord = p[Keys.GESTURE_WAKE_WORD] ?: "OPEN_PALM",
-            gestureWakeRequired = p[Keys.GESTURE_WAKE_REQUIRED] ?: true,
+            gestureWakeRequired = p[Keys.GESTURE_WAKE_REQUIRED] ?: false,
             gestureCursorEnabled = p[Keys.GESTURE_CURSOR_ENABLED] ?: true
         )
     }

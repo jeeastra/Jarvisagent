@@ -117,31 +117,17 @@ class AccessibilityActionExecutor(
                 is TouchlessGestureAction.PinchTapOrMedia -> {
                     vibratePulse(22L)
                     val access = JarvisAccess.ensureConnected(context, maxWaitMs = 250L)
-                    val screenPkg = access?.refreshScreenTree()?.packageName.orEmpty()
-                    val onHomeOrSelf = screenPkg.isBlank() ||
-                        screenPkg == context.packageName ||
-                        JarvisAccess.isLauncherPackagePublic(screenPkg)
-
-                    if (audioManager?.isMusicActive == true && onHomeOrSelf) {
-                        val toggled = dispatchMediaPlayPause()
-                        OrbStateBus.setSituation(SituationMood.MUSIC, detail = "Gesture: Play/Pause")
-                        onGestureFeedback("Pinch -> Media Play/Pause")
-                        toggled
-                    } else if (access != null) {
-                        val tapped = access.tapNormalized(action.cursorX, action.cursorY)
-                        if (tapped) {
-                            OrbStateBus.setSituation(SituationMood.TAP, detail = "Gesture: Tap")
-                            onGestureFeedback("Pinch -> Tapped screen")
-                            true
-                        } else {
-                            val toggled = dispatchMediaPlayPause()
-                            onGestureFeedback("Pinch -> Media Play/Pause")
-                            toggled
-                        }
+                    if (access != null && access.tapNormalized(action.cursorX, action.cursorY)) {
+                        OrbStateBus.setSituation(SituationMood.TAP, detail = "Gesture: Tap")
+                        onGestureFeedback("Pinch -> Tapped screen")
+                        true
                     } else {
                         val toggled = dispatchMediaPlayPause()
                         OrbStateBus.setSituation(SituationMood.MUSIC, detail = "Gesture: Play/Pause")
-                        onGestureFeedback("Pinch -> Media Play/Pause")
+                        onGestureFeedback(
+                            if (toggled) "Pinch -> Media Play/Pause"
+                            else "Enable Accessibility to tap anywhere with Pinch"
+                        )
                         toggled
                     }
                 }

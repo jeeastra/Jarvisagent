@@ -211,16 +211,24 @@ data class OrbSnapshot(
     val lastHandGestureAction: String = "",
     val gestureWakeUnlocked: Boolean = true,
     val gestureWakeWordLabel: String = "Open Palm",
-    val cursorEnabled: Boolean = true,
+    val cursorEnabled: Boolean = true
+)
+
+data class GestureCursorSnapshot(
+    val visible: Boolean = false,
     val cursorX: Float = 0.5f,
     val cursorY: Float = 0.5f,
-    val isPinching: Boolean = false
+    val isPinching: Boolean = false,
+    val unlocked: Boolean = true
 )
 
 object OrbStateBus {
     private val wakeSeqCounter = AtomicLong(1L)
     private val _state = MutableStateFlow(OrbSnapshot(wakeSequenceId = 1L))
     val state: StateFlow<OrbSnapshot> = _state.asStateFlow()
+
+    private val _cursorState = MutableStateFlow(GestureCursorSnapshot())
+    val cursorState: StateFlow<GestureCursorSnapshot> = _cursorState.asStateFlow()
 
     private val _overlaySettings = MutableStateFlow(OverlaySettings())
     val overlaySettings: StateFlow<OverlaySettings> = _overlaySettings.asStateFlow()
@@ -370,23 +378,49 @@ object OrbStateBus {
         wakeWordLabel: String? = null,
         cursorEnabled: Boolean? = null
     ) {
-        _state.update { cur ->
-            cur.copy(
+        val nextDetected = enabled && handDetected
+        val cur = _state.value
+        val nextAction = lastAction ?: if (!enabled) "" else cur.lastHandGestureAction
+        val nextUnlocked = wakeUnlocked ?: cur.gestureWakeUnlocked
+        val nextWakeLabel = wakeWordLabel ?: cur.gestureWakeWordLabel
+        val nextCursorEnabled = cursorEnabled ?: cur.cursorEnabled
+
+        _cursorState.update { c ->
+            val nextVisible = nextDetected && nextCursorEnabled
+            if (c.visible == nextVisible && c.unlocked == nextUnlocked) c
+            else c.copy(visible = nextVisible, unlocked = nextUnlocked)
+        }
+
+        if (cur.gestureModeActive == enabled &&
+            cur.handDetected == nextDetected &&
+            cur.lastHandGestureAction == nextAction &&
+            cur.gestureWakeUnlocked == nextUnlocked &&
+            cur.gestureWakeWordLabel == nextWakeLabel &&
+            cur.cursorEnabled == nextCursorEnabled
+        ) {
+            return
+        }
+
+        _state.update { s ->
+            s.copy(
                 gestureModeActive = enabled,
-                handDetected = enabled && handDetected,
-                lastHandGestureAction = lastAction ?: if (!enabled) "" else cur.lastHandGestureAction,
-                gestureWakeUnlocked = wakeUnlocked ?: cur.gestureWakeUnlocked,
-                gestureWakeWordLabel = wakeWordLabel ?: cur.gestureWakeWordLabel,
-                cursorEnabled = cursorEnabled ?: cur.cursorEnabled
+                handDetected = nextDetected,
+                lastHandGestureAction = nextAction,
+                gestureWakeUnlocked = nextUnlocked,
+                gestureWakeWordLabel = nextWakeLabel,
+                cursorEnabled = nextCursorEnabled
             )
         }
     }
 
     fun updateGestureCursor(nx: Float, ny: Float, isPinching: Boolean) {
-        _state.update { cur ->
-            cur.copy(
-                cursorX = nx.coerceIn(0.02f, 0.98f),
-                cursorY = ny.coerceIn(0.02f, 0.98f),
+        val cx = nx.coerceIn(0.02f, 0.98f)
+        val cy = ny.coerceIn(0.02f, 0.98f)
+        _cursorState.update { cur ->
+            if (cur.cursorX == cx && cur.cursorY == cy && cur.isPinching == isPinching) cur
+            else cur.copy(
+                cursorX = cx,
+                cursorY = cy,
                 isPinching = isPinching
             )
         }

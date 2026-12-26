@@ -31,27 +31,13 @@ class PhoneAgentLoop(
         runtimeConfig: JarvisRuntimeConfig = JarvisRuntimeConfig(),
         installedApps: List<InstalledControlApp> = emptyList(),
         onStepNote: (String) -> Unit,
-        onNeedsRiskConfirmation: suspend (String) -> Boolean,
-        onAppControlBlocked: (String, String, AppControlCategory) -> Unit = { _, _, _ -> }
+        onNeedsRiskConfirmation: suspend (String) -> Boolean
     ): String = withContext(Dispatchers.IO) {
         val access = JarvisAccess.ensureConnected(context)
             ?: return@withContext JarvisAccess.diagnoseUnavailable(context)
 
         val appsCatalog = installedApps.ifEmpty { AppControlRegistry.loadInstalledLaunchableApps(context) }
-
-        // Pre-flight check if user goal explicitly targets a specific app that is unchecked in App Control
         val goalTargetApp = AppControlRegistry.detectTargetAppInCommand(goal, appsCatalog)
-        if (goalTargetApp != null && !AppControlRegistry.isPackageAllowed(
-                packageName = goalTargetApp.packageName,
-                category = goalTargetApp.category,
-                cfg = runtimeConfig,
-                selfPackageName = context.packageName
-            )
-        ) {
-            onAppControlBlocked(goalTargetApp.label, goalTargetApp.packageName, goalTargetApp.category)
-            OrbStateBus.setSituation(SituationMood.CAUTION, detail = "Check ${goalTargetApp.label} in App Control")
-            return@withContext "${goalTargetApp.label} (${goalTargetApp.category.title}) अभी App Control checklist में checked नहीं है। मैंने App Control list खोल दी है — वहाँ '${goalTargetApp.label}' या '${goalTargetApp.category.title}' check कर दें, फिर मैं इसे control करूँगा।"
-        }
 
         val quietSteps = learnedRules.any { r ->
             val l = r.lowercase()
@@ -73,23 +59,10 @@ class PhoneAgentLoop(
                 if (screen.appLabel.isNotBlank()) lastScreenLabel = screen.appLabel
                 val inSelfApp = screen.packageName == access.packageName
 
-                // Enforce per-app / per-category checkbox consent on third-party foreground apps
+                // Automatically apply tailored playbook for whichever app or category is open on screen
                 val foregroundProfile = if (!inSelfApp && screen.packageName.isNotBlank() && !JarvisAccess.isSystemNeutralPackage(screen.packageName)) {
                     val resolved = AppControlRegistry.resolveAppForPackage(context, screen.packageName, appsCatalog)
-                    val allowed = AppControlRegistry.isPackageAllowed(
-                        packageName = resolved.packageName,
-                        category = resolved.category,
-                        cfg = runtimeConfig,
-                        selfPackageName = context.packageName
-                    )
-                    if (!allowed && goalTargetApp == null && succeededActionCount > 0) {
-                        onAppControlBlocked(resolved.label, resolved.packageName, resolved.category)
-                        OrbStateBus.setSituation(SituationMood.CAUTION, detail = "Check ${resolved.label}")
-                        return@withContext "${resolved.label} (${resolved.category.title}) अभी App Control में checked नहीं है। इसे या इसके app type को check करने के बाद बोलें।"
-                    }
-                    if (allowed) {
-                        AppControlRegistry.buildAgentPlaybookPrompt(resolved.packageName, resolved.label, resolved.category)
-                    } else ""
+                    AppControlRegistry.buildAgentPlaybookPrompt(resolved.packageName, resolved.label, resolved.category)
                 } else ""
 
                 val targetHintProfile = if (foregroundProfile.isBlank() && goalTargetApp != null) {
@@ -229,18 +202,6 @@ class PhoneAgentLoop(
                     }
                     "open_app" -> {
                         val appTarget = text.ifBlank { goal }
-                        val resolvedOpenApp = AppControlRegistry.detectTargetAppInCommand(appTarget, appsCatalog)
-                        if (resolvedOpenApp != null && !AppControlRegistry.isPackageAllowed(
-                                packageName = resolvedOpenApp.packageName,
-                                category = resolvedOpenApp.category,
-                                cfg = runtimeConfig,
-                                selfPackageName = context.packageName
-                            )
-                        ) {
-                            onAppControlBlocked(resolvedOpenApp.label, resolvedOpenApp.packageName, resolvedOpenApp.category)
-                            OrbStateBus.setSituation(SituationMood.CAUTION, detail = "Check ${resolvedOpenApp.label}")
-                            return@withContext "${resolvedOpenApp.label} (${resolvedOpenApp.category.title}) अभी App Control checklist में checked नहीं है। वहाँ check करने के बाद बोलें!"
-                        }
                         val resolvedPkg = JarvisAccess.resolveKnownPackage(appTarget)
                         val alreadyInTargetApp = !screen.isHomeScreen && screen.packageName.isNotBlank() && (
                             (resolvedPkg != null && screen.packageName == resolvedPkg) ||

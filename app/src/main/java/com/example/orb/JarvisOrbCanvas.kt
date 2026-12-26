@@ -28,21 +28,24 @@ fun JarvisOrbCanvas(
     val renderer = remember { SaimEyesRenderer() }
 
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val currentRunState = androidx.compose.runtime.rememberUpdatedState(snapshot.runState)
     LaunchedEffect(lifecycleOwner) {
         var lastNs = 0L
         while (true) {
             if (!lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
                 lastNs = 0L
-                kotlinx.coroutines.delay(150L)
+                kotlinx.coroutines.delay(180L)
                 continue
             }
             withFrameNanos { frameNs ->
                 if (lastNs != 0L) {
-                    val dt = ((frameNs - lastNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    val dt = ((frameNs - lastNs) / 1_000_000_000f).coerceIn(0f, 0.12f)
                     timeSecState.floatValue += dt
                 }
                 lastNs = frameNs
             }
+            val frameDelayMs = if (currentRunState.value == JarvisRunState.IDLE) 72L else 32L
+            kotlinx.coroutines.delay(frameDelayMs)
         }
     }
 

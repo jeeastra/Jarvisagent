@@ -12,8 +12,6 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.view.KeyEvent
 import com.example.accessibility.JarvisAccess
-import com.example.automation.AppControlCategory
-import com.example.automation.AppControlRegistry
 import com.example.automation.TaskTrainingManager
 import com.example.data.JarvisConfigStore
 import com.example.data.JarvisDao
@@ -67,11 +65,6 @@ sealed interface FastIntentResult {
     data object ListVoiceTodosAndReminders : FastIntentResult
     data class ReplayTrainedTask(val taskId: Long) : FastIntentResult
     data class ReadUnreadMessages(val appHint: String = "") : FastIntentResult
-    data class OpenAppBlocked(
-        val appName: String,
-        val packageName: String,
-        val category: AppControlCategory
-    ) : FastIntentResult
     data class SetGestureMode(val enabled: Boolean) : FastIntentResult
     data object TriggerSos : FastIntentResult
     data object NotMatched : FastIntentResult
@@ -472,16 +465,6 @@ class FastIntentRouter(
                 .replace(Regex("\\s+"), " ")
                 .trim()
             if (appName.isNotBlank()) {
-                val cfg = configStore.getConfig()
-                val installed = AppControlRegistry.loadInstalledLaunchableApps(context)
-                val targetApp = AppControlRegistry.detectTargetAppInCommand(appName, installed)
-                if (targetApp != null && !AppControlRegistry.isPackageAllowed(targetApp.packageName, targetApp.category, cfg, context.packageName)) {
-                    return FastIntentResult.OpenAppBlocked(
-                        appName = targetApp.label,
-                        packageName = targetApp.packageName,
-                        category = targetApp.category
-                    )
-                }
                 val ok = JarvisAccess.ensureConnected(context)?.launchAppWithFallback(appName) ?: launchPackageByName(appName)
                 return if (ok) {
                     FastIntentResult.Handled("$appName खोल दिया।", SituationMood.OPEN_APP)

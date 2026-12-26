@@ -17,7 +17,6 @@ import com.example.ai.FastIntentRouter
 import com.example.ai.ModelDiscoveryReport
 import com.example.automation.AppControlCategory
 import com.example.automation.AppControlRegistry
-import com.example.automation.InstalledControlApp
 import com.example.automation.PhoneAgentLoop
 import com.example.automation.RecordedStep
 import com.example.automation.TaskTrainingManager
@@ -209,18 +208,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val _youtubeCommentsSummary = MutableStateFlow("")
     val youtubeCommentsSummary: StateFlow<String> = _youtubeCommentsSummary.asStateFlow()
 
-    private val _installedApps = MutableStateFlow<List<InstalledControlApp>>(emptyList())
-    val installedApps: StateFlow<List<InstalledControlApp>> = _installedApps.asStateFlow()
-
-    private val _showAppControlSheet = MutableStateFlow(false)
-    val showAppControlSheet: StateFlow<Boolean> = _showAppControlSheet.asStateFlow()
-
-    private val _highlightedControlCategory = MutableStateFlow<AppControlCategory?>(null)
-    val highlightedControlCategory: StateFlow<AppControlCategory?> = _highlightedControlCategory.asStateFlow()
-
-    private val _appControlPromptMessage = MutableStateFlow<String?>(null)
-    val appControlPromptMessage: StateFlow<String?> = _appControlPromptMessage.asStateFlow()
-
     private val _pendingCameraPermissionPrompt = MutableStateFlow(false)
     val pendingCameraPermissionPrompt: StateFlow<Boolean> = _pendingCameraPermissionPrompt.asStateFlow()
 
@@ -230,7 +217,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     init {
         runCatching { voiceOut.prewarmElevenLabs() }
         _crashLogBanner.value = runCatching { configStore.consumeCrashLog() }.getOrNull()
-        loadInstalledApps()
 
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
@@ -548,110 +534,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             configStore.updateConfig { it.copy(overlay = next, orbHueDegrees = next.hueDegrees) }
             if (next.enabled && !JarvisService.isRunning && android.provider.Settings.canDrawOverlays(ctx)) {
                 JarvisService.start(ctx)
-            }
-        }
-    }
-
-    fun loadInstalledApps() {
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                _installedApps.value = AppControlRegistry.loadInstalledLaunchableApps(ctx)
-            }
-        }
-    }
-
-    fun openAppControlSheet(highlightCategory: AppControlCategory? = null, reason: String? = null) {
-        _highlightedControlCategory.value = highlightCategory
-        _appControlPromptMessage.value = reason
-        _showAppControlSheet.value = true
-        loadInstalledApps()
-    }
-
-    fun dismissAppControlSheet() {
-        _showAppControlSheet.value = false
-        _highlightedControlCategory.value = null
-        _appControlPromptMessage.value = null
-    }
-
-    fun toggleAppControlPackage(packageName: String, category: AppControlCategory) {
-        viewModelScope.launch {
-            configStore.updateConfig { cur ->
-                val currentlyAllowed = AppControlRegistry.isPackageAllowed(
-                    packageName = packageName,
-                    category = category,
-                    cfg = cur,
-                    selfPackageName = ctx.packageName
-                )
-                if (currentlyAllowed) {
-                    val nextAllowed = cur.allowedControlPackages - packageName
-                    val nextBlocked = if (category.key in cur.allowedControlCategories) {
-                        cur.blockedControlPackages + packageName
-                    } else {
-                        cur.blockedControlPackages
-                    }
-                    cur.copy(
-                        allowedControlPackages = nextAllowed,
-                        blockedControlPackages = nextBlocked
-                    )
-                } else {
-                    val nextBlocked = cur.blockedControlPackages - packageName
-                    val nextAllowed = if (category.key !in cur.allowedControlCategories) {
-                        cur.allowedControlPackages + packageName
-                    } else {
-                        cur.allowedControlPackages
-                    }
-                    cur.copy(
-                        allowedControlPackages = nextAllowed,
-                        blockedControlPackages = nextBlocked
-                    )
-                }
-            }
-        }
-    }
-
-    fun toggleAppControlCategory(category: AppControlCategory, enabled: Boolean) {
-        viewModelScope.launch {
-            val catPkgs = _installedApps.value
-                .filter { it.category == category }
-                .map { it.packageName }
-                .toSet()
-            configStore.updateConfig { cur ->
-                if (enabled) {
-                    cur.copy(
-                        allowedControlCategories = cur.allowedControlCategories + category.key,
-                        blockedControlPackages = cur.blockedControlPackages - catPkgs
-                    )
-                } else {
-                    cur.copy(
-                        allowedControlCategories = cur.allowedControlCategories - category.key,
-                        allowedControlPackages = cur.allowedControlPackages - catPkgs,
-                        blockedControlPackages = cur.blockedControlPackages - catPkgs
-                    )
-                }
-            }
-        }
-    }
-
-    fun selectAllControlApps() {
-        viewModelScope.launch {
-            configStore.updateConfig { cur ->
-                cur.copy(
-                    allowedControlCategories = AppControlCategory.entries.map { it.key }.toSet(),
-                    allowedControlPackages = emptySet(),
-                    blockedControlPackages = emptySet()
-                )
-            }
-        }
-    }
-
-    fun clearAllControlApps() {
-        viewModelScope.launch {
-            configStore.updateConfig { cur ->
-                cur.copy(
-                    allowedControlCategories = emptySet(),
-                    allowedControlPackages = emptySet(),
-                    blockedControlPackages = emptySet()
-                )
             }
         }
     }
@@ -1012,14 +894,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         handleUnreadMessagesQuery(text, fast.appHint)
                         return@launch
                     }
-                    is FastIntentResult.OpenAppBlocked -> {
-                        val promptText = "${fast.appName} (${fast.category.title}) अभी App Control checklist में checked नहीं है। मैंने App Control list खोल दी है — '${fast.appName}' या '${fast.category.title}' को check करें।"
-                        openAppControlSheet(highlightCategory = fast.category, reason = promptText)
-                        OrbStateBus.setSituation(SituationMood.CAUTION, detail = "Check ${fast.appName}")
-                        dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = promptText))
-                        voiceOut.enqueueSentence(promptText)
-                        return@launch
-                    }
                     FastIntentResult.TriggerSos -> {
                         startSosCountdown()
                         return@launch
@@ -1227,26 +1101,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     OrbStateBus.setRunState(JarvisRunState.THINKING, "Planning phone control...")
                     try {
                         val activeRules = getActiveLearnedRuleTexts()
-                        if (_installedApps.value.isEmpty()) {
-                            _installedApps.value = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                                AppControlRegistry.loadInstalledLaunchableApps(ctx)
-                            }
-                        }
                         val rawAgentResult = AiRouter.cleanAiReplyText(
                             phoneAgent.runGoal(
                                 goal = text,
                                 maxSteps = config.value.agentMaxSteps,
                                 learnedRules = activeRules,
                                 runtimeConfig = cfg,
-                                installedApps = _installedApps.value,
                                 onStepNote = { note -> OrbStateBus.setSituation(SituationMood.PHONE_AGENT, detail = note) },
-                                onNeedsRiskConfirmation = { msg -> requestConfirmation(msg) },
-                                onAppControlBlocked = { appName, _, category ->
-                                    openAppControlSheet(
-                                        highlightCategory = category,
-                                        reason = "$appName (${category.title}) control karne ke liye checkbox tick karein."
-                                    )
-                                }
+                                onNeedsRiskConfirmation = { msg -> requestConfirmation(msg) }
                             )
                         ).ifBlank { "Phone control action complete नहीं हो पाया।" }
                         val result = applyLearnedOutputRulesIfNeeded(text, rawAgentResult, SituationMood.PHONE_AGENT)
@@ -1335,11 +1197,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     private suspend fun handleUnreadMessagesQuery(userText: String, appHint: String) {
         OrbStateBus.setSituation(SituationMood.NOTIFICATION, detail = "Checking unread messages...")
-        val cfg = configStore.getConfig()
-        val appsCatalog = _installedApps.value.ifEmpty {
-            kotlinx.coroutines.withContext(Dispatchers.IO) {
-                AppControlRegistry.loadInstalledLaunchableApps(ctx)
-            }.also { _installedApps.value = it }
+        val appsCatalog = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            AppControlRegistry.loadInstalledLaunchableApps(ctx)
         }
         val explicitTarget = if (appHint.isNotBlank()) {
             AppControlRegistry.detectTargetAppInCommand(appHint, appsCatalog)
@@ -1415,15 +1274,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             val msg = "Phone में कोई supported messaging app (जैसे WhatsApp या Messages) नहीं मिला।"
             dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = msg))
             voiceOut.enqueueSentence(msg)
-            return
-        }
-
-        if (!AppControlRegistry.isPackageAllowed(screenTarget.packageName, screenTarget.category, cfg, ctx.packageName)) {
-            val blockedMsg = "Notification tray में अभी कोई unread message नहीं मिला। ${screenTarget.label} खोल कर screen से unread messages पढ़ने के लिए App Control checklist में '${screenTarget.label}' या '${screenTarget.category.title}' को check कर दें।"
-            openAppControlSheet(highlightCategory = screenTarget.category, reason = blockedMsg)
-            OrbStateBus.setSituation(SituationMood.CAUTION, detail = "Check ${screenTarget.label}")
-            dao.insertChatMessage(ChatMessageEntity(role = "assistant", text = blockedMsg))
-            voiceOut.enqueueSentence(blockedMsg)
             return
         }
 

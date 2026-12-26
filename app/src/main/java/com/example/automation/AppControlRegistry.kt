@@ -294,10 +294,7 @@ object AppControlRegistry {
         if (packageName.isBlank()) return true
         if (selfPackageName.isNotBlank() && packageName == selfPackageName) return true
         if (JarvisAccess.isSystemNeutralPackage(packageName)) return true
-        if (packageName in cfg.blockedControlPackages) return false
-        if (packageName in cfg.allowedControlPackages) return true
-        if (category.key in cfg.allowedControlCategories) return true
-        return false
+        return packageName !in cfg.blockedControlPackages
     }
 
     fun resolveAppForPackage(

@@ -47,7 +47,7 @@ class GestureService : LifecycleService() {
     private var currentWakePresetKey: String = GestureWakePreset.OPEN_PALM.key
 
     @Volatile
-    private var currentWakeRequired: Boolean = true
+    private var currentWakeRequired: Boolean = false
 
     override fun onCreate() {
         super.onCreate()

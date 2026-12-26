@@ -43,6 +43,7 @@ class FloatingOrbOverlayManager(private val context: Context) {
     private var orbView: JarvisFloatingOrbView? = null
     private var cursorView: FloatingCursorView? = null
     private var observeJob: Job? = null
+    private var cursorObserveJob: Job? = null
 
     private var lastSizePx = -1
     private var lastTargetX = Int.MIN_VALUE
@@ -56,21 +57,28 @@ class FloatingOrbOverlayManager(private val context: Context) {
     fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(context)
 
     fun startObserving() {
-        if (observeJob != null) return
-        observeJob = scope.launch {
-            combine(OrbStateBus.overlaySettings, OrbStateBus.state) { settings, orb ->
-                settings to orb
-            }.collect { (settings, orb) ->
-                val canDraw = canDrawOverlays()
-                if (settings.enabled && canDraw) {
-                    showOrUpdateOrb(settings, orb)
-                } else {
-                    removeOrb()
+        if (observeJob == null) {
+            observeJob = scope.launch {
+                combine(OrbStateBus.overlaySettings, OrbStateBus.state) { settings, orb ->
+                    settings to orb
+                }.collect { (settings, orb) ->
+                    val canDraw = canDrawOverlays()
+                    if (settings.enabled && canDraw) {
+                        showOrUpdateOrb(settings, orb)
+                    } else {
+                        removeOrb()
+                    }
                 }
-                if (orb.gestureModeActive && orb.handDetected && orb.cursorEnabled && canDraw) {
-                    showOrUpdateCursor(orb)
-                } else {
-                    removeCursor()
+            }
+        }
+        if (cursorObserveJob == null) {
+            cursorObserveJob = scope.launch {
+                OrbStateBus.cursorState.collect { cursor ->
+                    if (cursor.visible && canDrawOverlays()) {
+                        showOrUpdateCursor(cursor)
+                    } else {
+                        removeCursor()
+                    }
                 }
             }
         }
@@ -79,6 +87,8 @@ class FloatingOrbOverlayManager(private val context: Context) {
     fun stop() {
         observeJob?.cancel()
         observeJob = null
+        cursorObserveJob?.cancel()
+        cursorObserveJob = null
         removeOrb()
         removeCursor()
     }
@@ -91,7 +101,7 @@ class FloatingOrbOverlayManager(private val context: Context) {
         }
     }
 
-    private fun showOrUpdateCursor(orb: OrbSnapshot) {
+    private fun showOrUpdateCursor(cursor: GestureCursorSnapshot) {
         runOnMain {
             try {
                 val dm = context.resources.displayMetrics
@@ -99,9 +109,9 @@ class FloatingOrbOverlayManager(private val context: Context) {
                 val sizePx = (44f * density).toInt().coerceIn(64, 180)
                 val screenW = dm.widthPixels.coerceAtLeast(sizePx)
                 val screenH = dm.heightPixels.coerceAtLeast(sizePx)
-                val targetX = (orb.cursorX * screenW - sizePx / 2f).toInt()
+                val targetX = (cursor.cursorX * screenW - sizePx / 2f).toInt()
                     .coerceIn(0, (screenW - sizePx).coerceAtLeast(0))
-                val targetY = (orb.cursorY * screenH - sizePx / 2f).toInt()
+                val targetY = (cursor.cursorY * screenH - sizePx / 2f).toInt()
                     .coerceIn(0, (screenH - sizePx).coerceAtLeast(0))
 
                 val flags = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
@@ -126,14 +136,14 @@ class FloatingOrbOverlayManager(private val context: Context) {
                         y = targetY
                     }
                     val created = FloatingCursorView(context).apply {
-                        updateVisualState(orb.gestureWakeUnlocked, orb.isPinching)
+                        updateVisualState(cursor.unlocked, cursor.isPinching)
                     }
                     windowManager.addView(created, params)
                     cursorView = created
                     lastCursorX = targetX
                     lastCursorY = targetY
                 } else {
-                    existing.updateVisualState(orb.gestureWakeUnlocked, orb.isPinching)
+                    existing.updateVisualState(cursor.unlocked, cursor.isPinching)
                     if (lastCursorX != targetX || lastCursorY != targetY) {
                         val params = (existing.layoutParams as? WindowManager.LayoutParams) ?: return@runOnMain
                         params.x = targetX
