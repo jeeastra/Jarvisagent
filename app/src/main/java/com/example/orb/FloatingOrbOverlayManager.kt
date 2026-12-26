@@ -53,6 +53,53 @@ class FloatingOrbOverlayManager(private val context: Context) {
 
     private var lastCursorX = Int.MIN_VALUE
     private var lastCursorY = Int.MIN_VALUE
+    private var cursorTargetPxX = 0f
+    private var cursorTargetPxY = 0f
+    private var cursorRenderedPxX = 0f
+    private var cursorRenderedPxY = 0f
+    private var cursorHasRendered = false
+    private var cursorAnimRunning = false
+    private var lastCursorFrameNs = 0L
+
+    private val cursorFrameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            val view = cursorView
+            if (!cursorAnimRunning || view == null || !view.isAttachedToWindow) {
+                cursorAnimRunning = false
+                lastCursorFrameNs = 0L
+                return
+            }
+            val dtSec = if (lastCursorFrameNs == 0L) {
+                0.016f
+            } else {
+                ((frameTimeNanos - lastCursorFrameNs).coerceIn(1_000_000L, 50_000_000L)) / 1_000_000_000f
+            }
+            lastCursorFrameNs = frameTimeNanos
+
+            val dx = cursorTargetPxX - cursorRenderedPxX
+            val dy = cursorTargetPxY - cursorRenderedPxY
+            val distSq = dx * dx + dy * dy
+
+            if (distSq < 0.25f) {
+                cursorRenderedPxX = cursorTargetPxX
+                cursorRenderedPxY = cursorTargetPxY
+                applyCursorWindowPosition(view, cursorRenderedPxX.toInt(), cursorRenderedPxY.toInt())
+                cursorAnimRunning = false
+                lastCursorFrameNs = 0L
+                return
+            }
+
+            // Frame-rate independent exponential easing (~28 rad/s = crisp yet silky-smooth glide)
+            val blend = (1.0 - kotlin.math.exp(-28.0 * dtSec)).toFloat().coerceIn(0.18f, 0.92f)
+            cursorRenderedPxX += dx * blend
+            cursorRenderedPxY += dy * blend
+            applyCursorWindowPosition(view, cursorRenderedPxX.toInt(), cursorRenderedPxY.toInt())
+
+            if (cursorAnimRunning) {
+                Choreographer.getInstance().postFrameCallback(this)
+            }
+        }
+    }
 
     fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(context)
 
@@ -101,18 +148,50 @@ class FloatingOrbOverlayManager(private val context: Context) {
         }
     }
 
+    private fun getFullScreenSizePx(): Pair<Int, Int> {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bounds = windowManager.currentWindowMetrics.bounds
+                if (bounds.width() > 0 && bounds.height() > 0) {
+                    return bounds.width() to bounds.height()
+                }
+            }
+            val realMetrics = android.util.DisplayMetrics()
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay?.getRealMetrics(realMetrics)
+            if (realMetrics.widthPixels > 0 && realMetrics.heightPixels > 0) {
+                realMetrics.widthPixels to realMetrics.heightPixels
+            } else {
+                val dm = context.resources.displayMetrics
+                dm.widthPixels.coerceAtLeast(1) to dm.heightPixels.coerceAtLeast(1)
+            }
+        } catch (_: Exception) {
+            val dm = context.resources.displayMetrics
+            dm.widthPixels.coerceAtLeast(1) to dm.heightPixels.coerceAtLeast(1)
+        }
+    }
+
+    private fun applyCursorWindowPosition(view: FloatingCursorView, pxX: Int, pxY: Int) {
+        if (lastCursorX == pxX && lastCursorY == pxY) return
+        val params = (view.layoutParams as? WindowManager.LayoutParams) ?: return
+        params.x = pxX
+        params.y = pxY
+        runCatching { windowManager.updateViewLayout(view, params) }
+        lastCursorX = pxX
+        lastCursorY = pxY
+    }
+
     private fun showOrUpdateCursor(cursor: GestureCursorSnapshot) {
         runOnMain {
             try {
                 val dm = context.resources.displayMetrics
                 val density = dm.density
                 val sizePx = (44f * density).toInt().coerceIn(64, 180)
-                val screenW = dm.widthPixels.coerceAtLeast(sizePx)
-                val screenH = dm.heightPixels.coerceAtLeast(sizePx)
-                val targetX = (cursor.cursorX * screenW - sizePx / 2f).toInt()
-                    .coerceIn(0, (screenW - sizePx).coerceAtLeast(0))
-                val targetY = (cursor.cursorY * screenH - sizePx / 2f).toInt()
-                    .coerceIn(0, (screenH - sizePx).coerceAtLeast(0))
+                val (screenW, screenH) = getFullScreenSizePx()
+                val maxW = (screenW - sizePx).coerceAtLeast(0)
+                val maxH = (screenH - sizePx).coerceAtLeast(0)
+                val targetX = (cursor.cursorX * screenW - sizePx / 2f).coerceIn(0f, maxW.toFloat())
+                val targetY = (cursor.cursorY * screenH - sizePx / 2f).coerceIn(0f, maxH.toFloat())
 
                 val flags = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -121,6 +200,8 @@ class FloatingOrbOverlayManager(private val context: Context) {
 
                 val existing = cursorView
                 if (existing == null) {
+                    val initX = targetX.toInt()
+                    val initY = targetY.toInt()
                     val params = WindowManager.LayoutParams(
                         sizePx,
                         sizePx,
@@ -132,25 +213,34 @@ class FloatingOrbOverlayManager(private val context: Context) {
                         PixelFormat.TRANSLUCENT
                     ).apply {
                         gravity = Gravity.TOP or Gravity.START
-                        x = targetX
-                        y = targetY
+                        x = initX
+                        y = initY
                     }
                     val created = FloatingCursorView(context).apply {
                         updateVisualState(cursor.unlocked, cursor.isPinching)
                     }
                     windowManager.addView(created, params)
                     cursorView = created
-                    lastCursorX = targetX
-                    lastCursorY = targetY
+                    cursorTargetPxX = targetX
+                    cursorTargetPxY = targetY
+                    cursorRenderedPxX = targetX
+                    cursorRenderedPxY = targetY
+                    cursorHasRendered = true
+                    lastCursorX = initX
+                    lastCursorY = initY
                 } else {
                     existing.updateVisualState(cursor.unlocked, cursor.isPinching)
-                    if (lastCursorX != targetX || lastCursorY != targetY) {
-                        val params = (existing.layoutParams as? WindowManager.LayoutParams) ?: return@runOnMain
-                        params.x = targetX
-                        params.y = targetY
-                        windowManager.updateViewLayout(existing, params)
-                        lastCursorX = targetX
-                        lastCursorY = targetY
+                    cursorTargetPxX = targetX
+                    cursorTargetPxY = targetY
+                    if (!cursorHasRendered) {
+                        cursorRenderedPxX = targetX
+                        cursorRenderedPxY = targetY
+                        cursorHasRendered = true
+                        applyCursorWindowPosition(existing, targetX.toInt(), targetY.toInt())
+                    } else if (!cursorAnimRunning) {
+                        cursorAnimRunning = true
+                        lastCursorFrameNs = 0L
+                        Choreographer.getInstance().postFrameCallback(cursorFrameCallback)
                     }
                 }
             } catch (_: Exception) {
@@ -160,10 +250,14 @@ class FloatingOrbOverlayManager(private val context: Context) {
 
     private fun removeCursor() {
         runOnMain {
+            cursorAnimRunning = false
+            lastCursorFrameNs = 0L
+            runCatching { Choreographer.getInstance().removeFrameCallback(cursorFrameCallback) }
             cursorView?.let {
                 runCatching { windowManager.removeView(it) }
             }
             cursorView = null
+            cursorHasRendered = false
             lastCursorX = Int.MIN_VALUE
             lastCursorY = Int.MIN_VALUE
         }

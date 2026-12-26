@@ -32,12 +32,20 @@ sealed interface TouchlessGestureAction {
     data object ThumbsUpVolumeUp : TouchlessGestureAction
     data object ShakaCallVolumeDown : TouchlessGestureAction
     data class GestureWakeWordTriggered(val preset: GestureWakePreset) : TouchlessGestureAction
+    data class CustomMappedAction(
+        val label: String,
+        val targetAction: GestureTargetAction,
+        val payload: String = "",
+        val cursorX: Float = 0.5f,
+        val cursorY: Float = 0.5f
+    ) : TouchlessGestureAction
 }
 
 class AccessibilityActionExecutor(
     private val context: Context,
     private val onWakeAssistant: () -> Unit,
     private val onStopSpeechAndMute: () -> Unit,
+    private val onRunCommand: (String) -> Unit = {},
     private val onGestureFeedback: (String) -> Unit = {}
 ) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -183,8 +191,12 @@ class AccessibilityActionExecutor(
                     vibratePulse(18L)
                     adjustVolume(AudioManager.ADJUST_LOWER)
                     OrbStateBus.setSituation(SituationMood.MUSIC, detail = "Gesture: Volume Down")
-                    onGestureFeedback("Shaka 🤙 -> Volume Down")
+                    onGestureFeedback("Shaka -> Volume Down")
                     true
+                }
+
+                is TouchlessGestureAction.CustomMappedAction -> {
+                    executeCustomAction(action)
                 }
             }
         } catch (ce: kotlinx.coroutines.CancellationException) {
@@ -192,6 +204,188 @@ class AccessibilityActionExecutor(
         } catch (e: Exception) {
             Log.w(TAG, "Gesture action execution failed: ${e.message}", e)
             onGestureFeedback("Gesture action error: ${e.localizedMessage ?: "unknown"}")
+            false
+        }
+    }
+
+    private suspend fun executeCustomAction(action: TouchlessGestureAction.CustomMappedAction): Boolean {
+        val label = action.label.ifBlank { "Gesture" }
+        return when (action.targetAction) {
+            GestureTargetAction.DISABLED -> false
+            GestureTargetAction.TAP_CURSOR -> {
+                vibratePulse(22L)
+                val access = JarvisAccess.ensureConnected(context, maxWaitMs = 250L)
+                if (access != null && access.tapNormalized(action.cursorX, action.cursorY)) {
+                    OrbStateBus.setSituation(SituationMood.TAP, detail = "$label: Tap")
+                    onGestureFeedback("$label -> Tapped screen")
+                    true
+                } else {
+                    val toggled = dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                    onGestureFeedback(if (toggled) "$label -> Play/Pause" else "Enable Accessibility to Tap")
+                    toggled
+                }
+            }
+            GestureTargetAction.LONG_PRESS_CURSOR -> {
+                val access = requireAccessibility("Long Press") ?: return false
+                vibratePulse(36L)
+                val ok = access.longPressNormalized(action.cursorX, action.cursorY)
+                OrbStateBus.setSituation(SituationMood.TAP, detail = "$label: Long Press")
+                onGestureFeedback("$label -> Long Press")
+                ok
+            }
+            GestureTargetAction.BACK -> {
+                val access = requireAccessibility("Back") ?: return false
+                vibratePulse(20L)
+                val ok = access.globalActionByName("BACK")
+                OrbStateBus.setSituation(SituationMood.PHONE_AGENT, detail = "$label: Back")
+                onGestureFeedback("$label -> Back")
+                ok
+            }
+            GestureTargetAction.HOME -> {
+                vibratePulse(32L)
+                onStopSpeechAndMute()
+                val access = JarvisAccess.ensureConnected(context, maxWaitMs = 250L)
+                val ok = access?.globalActionByName("HOME") ?: false
+                OrbStateBus.setSituation(SituationMood.SLEEPY, detail = "$label: Home")
+                onGestureFeedback(if (ok) "$label -> Home" else "$label -> Muted mic")
+                ok
+            }
+            GestureTargetAction.RECENTS -> {
+                val access = requireAccessibility("Recents") ?: return false
+                vibratePulse(20L)
+                val ok = access.globalActionByName("RECENTS")
+                OrbStateBus.setSituation(SituationMood.PHONE_AGENT, detail = "$label: Recents")
+                onGestureFeedback("$label -> Recents")
+                ok
+            }
+            GestureTargetAction.SCROLL_DOWN -> {
+                val access = requireAccessibility("Scroll") ?: return false
+                vibratePulse(16L)
+                val ok = access.scrollDirection("DOWN")
+                OrbStateBus.setSituation(SituationMood.SCROLL, detail = "$label: Scroll Down")
+                onGestureFeedback("$label -> Scroll Down")
+                ok
+            }
+            GestureTargetAction.SCROLL_UP -> {
+                val access = requireAccessibility("Scroll") ?: return false
+                vibratePulse(16L)
+                val ok = access.scrollDirection("UP")
+                OrbStateBus.setSituation(SituationMood.SCROLL, detail = "$label: Scroll Up")
+                onGestureFeedback("$label -> Scroll Up")
+                ok
+            }
+            GestureTargetAction.NOTIFICATIONS -> {
+                val access = requireAccessibility("Notifications") ?: return false
+                vibratePulse(22L)
+                val ok = access.globalActionByName("NOTIFICATIONS")
+                OrbStateBus.setSituation(SituationMood.NOTIFICATION, detail = "$label: Notifications")
+                onGestureFeedback("$label -> Notifications")
+                ok
+            }
+            GestureTargetAction.QUICK_SETTINGS -> {
+                val access = requireAccessibility("Quick Settings") ?: return false
+                vibratePulse(22L)
+                val ok = access.globalActionByName("QUICK_SETTINGS")
+                OrbStateBus.setSituation(SituationMood.SETTINGS_GEAR, detail = "$label: Quick Settings")
+                onGestureFeedback("$label -> Quick Settings")
+                ok
+            }
+            GestureTargetAction.SCREENSHOT -> {
+                val access = requireAccessibility("Screenshot") ?: return false
+                vibratePulse(28L)
+                val ok = access.globalActionByName("SCREENSHOT")
+                OrbStateBus.setSituation(SituationMood.CAMERA, detail = "$label: Screenshot")
+                onGestureFeedback(if (ok) "$label -> Screenshot" else "Screenshot needs Android 9+")
+                ok
+            }
+            GestureTargetAction.VOLUME_UP -> {
+                vibratePulse(18L)
+                adjustVolume(AudioManager.ADJUST_RAISE)
+                OrbStateBus.setSituation(SituationMood.THUMBS_UP, detail = "$label: Vol+")
+                onGestureFeedback("$label -> Volume Up")
+                true
+            }
+            GestureTargetAction.VOLUME_DOWN -> {
+                vibratePulse(18L)
+                adjustVolume(AudioManager.ADJUST_LOWER)
+                OrbStateBus.setSituation(SituationMood.MUSIC, detail = "$label: Vol-")
+                onGestureFeedback("$label -> Volume Down")
+                true
+            }
+            GestureTargetAction.MEDIA_PLAY_PAUSE -> {
+                vibratePulse(20L)
+                val ok = dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                OrbStateBus.setSituation(SituationMood.MUSIC, detail = "$label: Play/Pause")
+                onGestureFeedback("$label -> Media Play/Pause")
+                ok
+            }
+            GestureTargetAction.MEDIA_NEXT -> {
+                vibratePulse(20L)
+                val ok = dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+                OrbStateBus.setSituation(SituationMood.MUSIC, detail = "$label: Next Track")
+                onGestureFeedback("$label -> Next Track")
+                ok
+            }
+            GestureTargetAction.WAKE_ASSISTANT -> {
+                vibratePulse(28L)
+                OrbStateBus.setSituation(SituationMood.WAKE, detail = "$label: Wake")
+                onWakeAssistant()
+                onGestureFeedback("$label -> Assistant awake")
+                true
+            }
+            GestureTargetAction.OPEN_APP -> {
+                val query = action.payload.trim()
+                if (query.isBlank()) {
+                    onGestureFeedback("$label -> App name not set")
+                    return false
+                }
+                vibratePulse(24L)
+                val access = JarvisAccess.ensureConnected(context, maxWaitMs = 250L)
+                val ok = if (access != null) {
+                    access.launchAppWithFallback(query)
+                } else {
+                    launchAppViaPackageManager(query)
+                }
+                OrbStateBus.setSituation(SituationMood.OPEN_APP, detail = "$label: $query")
+                onGestureFeedback(if (ok) "$label -> Opened $query" else "$label -> App '$query' not found")
+                ok
+            }
+            GestureTargetAction.RUN_COMMAND -> {
+                val cmd = action.payload.trim()
+                if (cmd.isBlank()) {
+                    onGestureFeedback("$label -> Command empty")
+                    return false
+                }
+                vibratePulse(26L)
+                OrbStateBus.setSituation(SituationMood.THINKING, detail = "$label: $cmd")
+                onRunCommand(cmd)
+                onGestureFeedback("$label -> $cmd")
+                true
+            }
+        }
+    }
+
+    private fun launchAppViaPackageManager(appQuery: String): Boolean {
+        return try {
+            val pm = context.packageManager
+            val knownPkg = JarvisAccess.resolveKnownPackage(appQuery)
+            val intent = knownPkg?.let { pm.getLaunchIntentForPackage(it) } ?: run {
+                val launcher = android.content.Intent(android.content.Intent.ACTION_MAIN).apply {
+                    addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+                }
+                val match = pm.queryIntentActivities(launcher, 0).firstOrNull {
+                    it.loadLabel(pm).toString().contains(appQuery, ignoreCase = true)
+                }
+                match?.activityInfo?.packageName?.let { pm.getLaunchIntentForPackage(it) }
+            }
+            if (intent != null) {
+                intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+                true
+            } else {
+                false
+            }
+        } catch (_: Exception) {
             false
         }
     }
@@ -216,12 +410,14 @@ class AccessibilityActionExecutor(
         return access
     }
 
-    private fun dispatchMediaPlayPause(): Boolean {
+    private fun dispatchMediaPlayPause(): Boolean = dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+
+    private fun dispatchMediaKey(keyCode: Int): Boolean {
         val am = audioManager ?: return false
         return try {
             val now = SystemClock.uptimeMillis()
-            am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, 0))
-            am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, 0))
+            am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+            am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
             true
         } catch (e: Exception) {
             Log.w(TAG, "Media key dispatch failed: ${e.message}")

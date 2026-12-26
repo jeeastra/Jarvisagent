@@ -72,7 +72,11 @@ data class JarvisRuntimeConfig(
     val gestureModeEnabled: Boolean = false,
     val gestureWakeWord: String = "OPEN_PALM",
     val gestureWakeRequired: Boolean = false,
-    val gestureCursorEnabled: Boolean = true
+    val gestureCursorEnabled: Boolean = true,
+    val gestureCursorSensitivity: Float = 1.25f,
+    val gestureCursorSmoothing: Float = 0.55f,
+    val gestureOverridesRaw: String = "",
+    val customGesturesRaw: String = ""
 )
 
 data class JarvisSecrets(
@@ -156,6 +160,10 @@ class JarvisConfigStore(context: Context) {
         val GESTURE_WAKE_WORD = stringPreferencesKey("gesture_wake_word")
         val GESTURE_WAKE_REQUIRED = booleanPreferencesKey("gesture_wake_required")
         val GESTURE_CURSOR_ENABLED = booleanPreferencesKey("gesture_cursor_enabled")
+        val GESTURE_CURSOR_SENSITIVITY = floatPreferencesKey("gesture_cursor_sensitivity")
+        val GESTURE_CURSOR_SMOOTHING = floatPreferencesKey("gesture_cursor_smoothing")
+        val GESTURE_OVERRIDES_RAW = stringPreferencesKey("gesture_overrides_raw")
+        val CUSTOM_GESTURES_RAW = stringPreferencesKey("custom_gestures_raw")
     }
 
     val configFlow: Flow<JarvisRuntimeConfig> = appContext.jarvisDataStore.data
@@ -224,7 +232,11 @@ class JarvisConfigStore(context: Context) {
             gestureModeEnabled = p[Keys.GESTURE_MODE_ENABLED] ?: false,
             gestureWakeWord = p[Keys.GESTURE_WAKE_WORD] ?: "OPEN_PALM",
             gestureWakeRequired = p[Keys.GESTURE_WAKE_REQUIRED] ?: false,
-            gestureCursorEnabled = p[Keys.GESTURE_CURSOR_ENABLED] ?: true
+            gestureCursorEnabled = p[Keys.GESTURE_CURSOR_ENABLED] ?: true,
+            gestureCursorSensitivity = (p[Keys.GESTURE_CURSOR_SENSITIVITY] ?: 1.25f).coerceIn(0.75f, 1.85f),
+            gestureCursorSmoothing = (p[Keys.GESTURE_CURSOR_SMOOTHING] ?: 0.55f).coerceIn(0.15f, 0.90f),
+            gestureOverridesRaw = p[Keys.GESTURE_OVERRIDES_RAW] ?: "",
+            customGesturesRaw = p[Keys.CUSTOM_GESTURES_RAW] ?: ""
         )
     }
 
@@ -291,6 +303,10 @@ class JarvisConfigStore(context: Context) {
             p[Keys.GESTURE_WAKE_WORD] = updated.gestureWakeWord
             p[Keys.GESTURE_WAKE_REQUIRED] = updated.gestureWakeRequired
             p[Keys.GESTURE_CURSOR_ENABLED] = updated.gestureCursorEnabled
+            p[Keys.GESTURE_CURSOR_SENSITIVITY] = updated.gestureCursorSensitivity.coerceIn(0.75f, 1.85f)
+            p[Keys.GESTURE_CURSOR_SMOOTHING] = updated.gestureCursorSmoothing.coerceIn(0.15f, 0.90f)
+            p[Keys.GESTURE_OVERRIDES_RAW] = updated.gestureOverridesRaw
+            p[Keys.CUSTOM_GESTURES_RAW] = updated.customGesturesRaw
         }
         syncFilesDirJson(updated)
     }

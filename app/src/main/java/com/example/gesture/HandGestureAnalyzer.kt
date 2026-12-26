@@ -77,7 +77,11 @@ class HandGestureStateMachine(
     private val cooldownMs: Long = DEFAULT_COOLDOWN_MS,
     wakePreset: GestureWakePreset = GestureWakePreset.OPEN_PALM,
     wakeWordRequired: Boolean = false,
-    private val wakeUnlockDurationMs: Long = DEFAULT_WAKE_UNLOCK_DURATION_MS
+    private val wakeUnlockDurationMs: Long = DEFAULT_WAKE_UNLOCK_DURATION_MS,
+    cursorSensitivity: Float = 1.0f,
+    cursorSmoothing: Float = 0.55f,
+    gestureOverrides: Map<String, GestureOverrideEntry> = emptyMap(),
+    customRules: List<CustomGestureRule> = emptyList()
 ) {
     private data class MotionSample(val timeMs: Long, val x: Float, val y: Float)
 
@@ -86,6 +90,18 @@ class HandGestureStateMachine(
 
     @Volatile
     private var currentWakeRequired: Boolean = wakeWordRequired
+
+    @Volatile
+    private var currentCursorSensitivity: Float = cursorSensitivity.coerceIn(0.75f, 1.85f)
+
+    @Volatile
+    private var currentCursorSmoothing: Float = cursorSmoothing.coerceIn(0.15f, 0.90f)
+
+    @Volatile
+    private var currentOverrides: Map<String, GestureOverrideEntry> = gestureOverrides
+
+    @Volatile
+    private var currentCustomRules: List<CustomGestureRule> = customRules
 
     private var unlockedUntilMs: Long = 0L
 
@@ -96,6 +112,9 @@ class HandGestureStateMachine(
     private var fourFingersStartMs: Long = -1L
     private var thumbsUpStartMs: Long = -1L
     private var shakaStartMs: Long = -1L
+
+    private val customHoldStartMs = mutableMapOf<String, Long>()
+    private val customPinchCounts = mutableMapOf<String, Int>()
 
     private var pinchConfirmCount: Int = 0
     private var middlePinchConfirmCount: Int = 0
@@ -110,10 +129,11 @@ class HandGestureStateMachine(
     private var waveSwingCount: Int = 0
     private var waveWindowStartMs: Long = -1L
 
-    // EMA cursor smoothing state
+    // Speed-adaptive 1-Euro style cursor smoothing state + pinch-lock stabilization
     private var smoothCursorX: Float = 0.5f
     private var smoothCursorY: Float = 0.5f
     private var hasCursorSample: Boolean = false
+    private var lastCursorTimeMs: Long = 0L
 
     fun updateWakeConfig(preset: GestureWakePreset, required: Boolean) {
         currentWakePreset = preset
@@ -125,16 +145,31 @@ class HandGestureStateMachine(
         }
     }
 
+    fun updateCursorTuning(sensitivity: Float, smoothing: Float) {
+        currentCursorSensitivity = sensitivity.coerceIn(0.75f, 1.85f)
+        currentCursorSmoothing = smoothing.coerceIn(0.15f, 0.90f)
+    }
+
+    fun updateCustomizations(
+        overrides: Map<String, GestureOverrideEntry>,
+        customRules: List<CustomGestureRule>
+    ) {
+        currentOverrides = overrides
+        currentCustomRules = customRules
+    }
+
     fun isWakeUnlocked(nowMs: Long): Boolean {
         return !currentWakeRequired || nowMs < unlockedUntilMs
     }
 
     /**
-     * Computes EMA-smoothed air-cursor coordinates [0.03f..0.97f] plus active pinch indicator.
+     * Computes speed-adaptive smoothed air-cursor coordinates [0.015f..0.985f] mapped from
+     * the comfortable front-camera reach zone, plus pinch indicator with anti-jump lock.
      */
-    fun computePointerNorm(landmarks: List<LandmarkPoint>?): Triple<Float, Float, Boolean>? {
+    fun computePointerNorm(landmarks: List<LandmarkPoint>?, nowMs: Long = 0L): Triple<Float, Float, Boolean>? {
         if (landmarks == null || landmarks.size < 21) {
             hasCursorSample = false
+            lastCursorTimeMs = 0L
             return null
         }
         val wrist = landmarks[0]
@@ -148,20 +183,53 @@ class HandGestureStateMachine(
         val middlePinchDist = dist(thumbTip, middleTip)
         val thresh = minOf(pinchAbsThreshold, palmScale * pinchRatioThreshold)
         val pinching = pinchDist < thresh || middlePinchDist < thresh
+        val pinchApproaching = pinchDist < thresh * 1.45f || middlePinchDist < thresh * 1.45f
 
-        val rawX = if (pinchDist < thresh) (thumbTip.x + indexTip.x) * 0.5f else indexTip.x
-        val rawY = if (pinchDist < thresh) (thumbTip.y + indexTip.y) * 0.5f else indexTip.y
-        val clampedX = rawX.coerceIn(0.03f, 0.97f)
-        val clampedY = rawY.coerceIn(0.03f, 0.97f)
+        // Always aim using indexTip (never snap to thumb midpoint during pinch so aim stays locked on button)
+        val sens = currentCursorSensitivity
+        val mappedX = if (sens == 1.0f) {
+            indexTip.x
+        } else {
+            0.5f + (indexTip.x - 0.5f) * sens
+        }
+        val mappedY = if (sens == 1.0f) {
+            indexTip.y
+        } else {
+            0.5f + (indexTip.y - 0.46f) * sens
+        }
+        val clampedX = mappedX.coerceIn(0.015f, 0.985f)
+        val clampedY = mappedY.coerceIn(0.015f, 0.985f)
 
         if (!hasCursorSample) {
             smoothCursorX = clampedX
             smoothCursorY = clampedY
             hasCursorSample = true
+            lastCursorTimeMs = nowMs
         } else {
-            val alpha = 0.42f
-            smoothCursorX = smoothCursorX * (1f - alpha) + clampedX * alpha
-            smoothCursorY = smoothCursorY * (1f - alpha) + clampedY * alpha
+            val moveDist = hypot((clampedX - smoothCursorX).toDouble(), (clampedY - smoothCursorY).toDouble()).toFloat()
+            val dtSec = if (nowMs > 0L && lastCursorTimeMs > 0L) {
+                ((nowMs - lastCursorTimeMs).coerceIn(10L, 250L)) / 1000f
+            } else {
+                0.045f
+            }
+            lastCursorTimeMs = nowMs
+
+            // Deadzone removes landmark micro-jitter when holding aim steady on small buttons
+            val deadzone = 0.0022f + (currentCursorSmoothing * 0.0018f)
+            if (moveDist > deadzone) {
+                val alpha = if (pinchApproaching) {
+                    // Dampen heavily as thumb approaches index so pinch never pulls cursor off target
+                    0.06f
+                } else {
+                    val velocity = moveDist / dtSec // normalized screen units / sec
+                    val minAlpha = (0.34f - currentCursorSmoothing * 0.22f).coerceIn(0.10f, 0.30f)
+                    val maxAlpha = (0.86f - currentCursorSmoothing * 0.22f).coerceIn(0.55f, 0.82f)
+                    val speedFactor = ((velocity - 0.08f) / 0.85f).coerceIn(0f, 1f)
+                    minAlpha + (maxAlpha - minAlpha) * speedFactor
+                }
+                smoothCursorX += (clampedX - smoothCursorX) * alpha
+                smoothCursorY += (clampedY - smoothCursorY) * alpha
+            }
         }
         return Triple(smoothCursorX, smoothCursorY, pinching)
     }
@@ -296,15 +364,39 @@ class HandGestureStateMachine(
 
         // === Unlocked full silent phone control suite ===
 
+        // 0. User-added Custom Gesture Rules (checked first so user-defined poses act cleanly)
+        evaluateCustomRules(
+            landmarks = landmarks,
+            thumbExt = thumbExt,
+            indexExt = indexExt,
+            middleExt = middleExt,
+            ringExt = ringExt,
+            pinkyExt = pinkyExt,
+            thumbCurl = thumbCurl,
+            indexCurl = indexCurl,
+            middleCurl = middleCurl,
+            ringCurl = ringCurl,
+            pinkyCurl = pinkyCurl,
+            pinchThreshold = pinchThreshold,
+            isPinchPose = isPinchPose,
+            isThumbsUpPose = isThumbsUpPose,
+            nowMs = nowMs
+        )?.let { customAction ->
+            return fireUnlocked(customAction, nowMs)
+        }
+
         // 1a. Pinch (Thumb + Index) -> Tap at mapped cursor coordinates or Play/Pause media
         if (isPinchPose) {
             clearMultiFingerHoldsExcept("PINCH")
             swipeSamples.clear()
             pinchConfirmCount++
             if (pinchConfirmCount >= 2) {
-                val cursorX = ((thumbTip.x + indexTip.x) * 0.5f).coerceIn(0.03f, 0.97f)
-                val cursorY = ((thumbTip.y + indexTip.y) * 0.5f).coerceIn(0.03f, 0.97f)
-                return fireUnlocked(TouchlessGestureAction.PinchTapOrMedia(cursorX, cursorY), nowMs)
+                val tapX = if (hasCursorSample) smoothCursorX else ((thumbTip.x + indexTip.x) * 0.5f).coerceIn(0.015f, 0.985f)
+                val tapY = if (hasCursorSample) smoothCursorY else ((thumbTip.y + indexTip.y) * 0.5f).coerceIn(0.015f, 0.985f)
+                val action = resolveSlotAction(GesturePoseSlot.PINCH_INDEX, tapX, tapY) {
+                    TouchlessGestureAction.PinchTapOrMedia(tapX, tapY)
+                }
+                return if (action != null) fireUnlocked(action, nowMs) else (true to null)
             }
             return true to null
         } else {
@@ -317,9 +409,12 @@ class HandGestureStateMachine(
             swipeSamples.clear()
             middlePinchConfirmCount++
             if (middlePinchConfirmCount >= 2) {
-                val cursorX = indexTip.x.coerceIn(0.03f, 0.97f)
-                val cursorY = indexTip.y.coerceIn(0.03f, 0.97f)
-                return fireUnlocked(TouchlessGestureAction.PinchHoldLongPress(cursorX, cursorY), nowMs)
+                val tapX = if (hasCursorSample) smoothCursorX else indexTip.x.coerceIn(0.015f, 0.985f)
+                val tapY = if (hasCursorSample) smoothCursorY else indexTip.y.coerceIn(0.015f, 0.985f)
+                val action = resolveSlotAction(GesturePoseSlot.PINCH_MIDDLE, tapX, tapY) {
+                    TouchlessGestureAction.PinchHoldLongPress(tapX, tapY)
+                }
+                return if (action != null) fireUnlocked(action, nowMs) else (true to null)
             }
             return true to null
         } else {
@@ -332,7 +427,10 @@ class HandGestureStateMachine(
             swipeSamples.clear()
             if (openPalmStartMs < 0L) openPalmStartMs = nowMs
             if (nowMs - openPalmStartMs >= holdDurationMs) {
-                return fireUnlocked(TouchlessGestureAction.OpenPalmWake, nowMs)
+                val action = resolveSlotAction(GesturePoseSlot.OPEN_PALM) {
+                    TouchlessGestureAction.OpenPalmWake
+                }
+                return if (action != null) fireUnlocked(action, nowMs) else (true to null)
             }
             return true to null
         } else {
@@ -345,8 +443,14 @@ class HandGestureStateMachine(
             swipeSamples.clear()
             if (closedFistStartMs < 0L) closedFistStartMs = nowMs
             if (nowMs - closedFistStartMs >= holdDurationMs) {
-                if (currentWakeRequired) unlockedUntilMs = 0L
-                return fire(TouchlessGestureAction.ClosedFistSleepHome, nowMs)
+                val action = resolveSlotAction(GesturePoseSlot.CLOSED_FIST) {
+                    TouchlessGestureAction.ClosedFistSleepHome
+                }
+                if (action != null) {
+                    if (currentWakeRequired) unlockedUntilMs = 0L
+                    return fire(action, nowMs)
+                }
+                return true to null
             }
             return true to null
         } else {
@@ -359,7 +463,10 @@ class HandGestureStateMachine(
             swipeSamples.clear()
             if (peaceStartMs < 0L) peaceStartMs = nowMs
             if (nowMs - peaceStartMs >= SILENT_HOLD_MS) {
-                return fireUnlocked(TouchlessGestureAction.PeaceNotifications, nowMs)
+                val action = resolveSlotAction(GesturePoseSlot.PEACE_TWO) {
+                    TouchlessGestureAction.PeaceNotifications
+                }
+                return if (action != null) fireUnlocked(action, nowMs) else (true to null)
             }
             return true to null
         } else {
@@ -372,7 +479,10 @@ class HandGestureStateMachine(
             swipeSamples.clear()
             if (threeFingersStartMs < 0L) threeFingersStartMs = nowMs
             if (nowMs - threeFingersStartMs >= SILENT_HOLD_MS) {
-                return fireUnlocked(TouchlessGestureAction.ThreeFingersQuickSettings, nowMs)
+                val action = resolveSlotAction(GesturePoseSlot.THREE_FINGERS) {
+                    TouchlessGestureAction.ThreeFingersQuickSettings
+                }
+                return if (action != null) fireUnlocked(action, nowMs) else (true to null)
             }
             return true to null
         } else {
@@ -385,7 +495,10 @@ class HandGestureStateMachine(
             swipeSamples.clear()
             if (fourFingersStartMs < 0L) fourFingersStartMs = nowMs
             if (nowMs - fourFingersStartMs >= FOUR_FINGER_HOLD_MS) {
-                return fireUnlocked(TouchlessGestureAction.FourFingersScreenshot, nowMs)
+                val action = resolveSlotAction(GesturePoseSlot.FOUR_FINGERS) {
+                    TouchlessGestureAction.FourFingersScreenshot
+                }
+                return if (action != null) fireUnlocked(action, nowMs) else (true to null)
             }
             return true to null
         } else {
@@ -398,7 +511,10 @@ class HandGestureStateMachine(
             swipeSamples.clear()
             if (thumbsUpStartMs < 0L) thumbsUpStartMs = nowMs
             if (nowMs - thumbsUpStartMs >= SHORT_HOLD_MS) {
-                return fireUnlocked(TouchlessGestureAction.ThumbsUpVolumeUp, nowMs)
+                val action = resolveSlotAction(GesturePoseSlot.THUMBS_UP) {
+                    TouchlessGestureAction.ThumbsUpVolumeUp
+                }
+                return if (action != null) fireUnlocked(action, nowMs) else (true to null)
             }
             return true to null
         } else {
@@ -411,7 +527,10 @@ class HandGestureStateMachine(
             swipeSamples.clear()
             if (shakaStartMs < 0L) shakaStartMs = nowMs
             if (nowMs - shakaStartMs >= SHORT_HOLD_MS) {
-                return fireUnlocked(TouchlessGestureAction.ShakaCallVolumeDown, nowMs)
+                val action = resolveSlotAction(GesturePoseSlot.SHAKA) {
+                    TouchlessGestureAction.ShakaCallVolumeDown
+                }
+                return if (action != null) fireUnlocked(action, nowMs) else (true to null)
             }
             return true to null
         } else {
@@ -433,19 +552,21 @@ class HandGestureStateMachine(
 
                 if (absDx >= swipeThresholdNormalized && absDx > absDy * 1.35f) {
                     val action = if (dx < 0f) {
-                        TouchlessGestureAction.SwipeLeftBack
+                        resolveSlotAction(GesturePoseSlot.SWIPE_LEFT) { TouchlessGestureAction.SwipeLeftBack }
                     } else {
-                        TouchlessGestureAction.SwipeRightRecents
+                        resolveSlotAction(GesturePoseSlot.SWIPE_RIGHT) { TouchlessGestureAction.SwipeRightRecents }
                     }
-                    return fireUnlocked(action, nowMs)
+                    swipeSamples.clear()
+                    return if (action != null) fireUnlocked(action, nowMs) else (true to null)
                 }
                 if (absDy >= swipeThresholdNormalized && absDy > absDx * 1.35f) {
                     val action = if (dy < 0f) {
-                        TouchlessGestureAction.SwipeUpScroll
+                        resolveSlotAction(GesturePoseSlot.SWIPE_UP) { TouchlessGestureAction.SwipeUpScroll }
                     } else {
-                        TouchlessGestureAction.SwipeDownScroll
+                        resolveSlotAction(GesturePoseSlot.SWIPE_DOWN) { TouchlessGestureAction.SwipeDownScroll }
                     }
-                    return fireUnlocked(action, nowMs)
+                    swipeSamples.clear()
+                    return if (action != null) fireUnlocked(action, nowMs) else (true to null)
                 }
             }
         } else {
@@ -453,6 +574,106 @@ class HandGestureStateMachine(
         }
 
         return true to null
+    }
+
+    private fun resolveSlotAction(
+        slot: GesturePoseSlot,
+        cursorX: Float = smoothCursorX,
+        cursorY: Float = smoothCursorY,
+        defaultFactory: () -> TouchlessGestureAction
+    ): TouchlessGestureAction? {
+        val override = currentOverrides[slot.key] ?: return defaultFactory()
+        val target = GestureTargetAction.fromKey(override.actionKey) ?: return defaultFactory()
+        if (target == GestureTargetAction.DISABLED) return null
+        if (target == slot.defaultAction && override.payload.isBlank()) return defaultFactory()
+        return TouchlessGestureAction.CustomMappedAction(
+            label = slot.title,
+            targetAction = target,
+            payload = override.payload,
+            cursorX = cursorX,
+            cursorY = cursorY
+        )
+    }
+
+    private fun evaluateCustomRules(
+        landmarks: List<LandmarkPoint>,
+        thumbExt: Boolean,
+        indexExt: Boolean,
+        middleExt: Boolean,
+        ringExt: Boolean,
+        pinkyExt: Boolean,
+        thumbCurl: Boolean,
+        indexCurl: Boolean,
+        middleCurl: Boolean,
+        ringCurl: Boolean,
+        pinkyCurl: Boolean,
+        pinchThreshold: Float,
+        isPinchPose: Boolean,
+        isThumbsUpPose: Boolean,
+        nowMs: Long
+    ): TouchlessGestureAction? {
+        val rules = currentCustomRules
+        if (rules.isEmpty()) return null
+        val thumbTip = landmarks[4]
+        val ringTip = landmarks[16]
+        val pinkyTip = landmarks[20]
+
+        for (rule in rules) {
+            if (!rule.enabled) continue
+            val pose = CustomHandPose.fromKey(rule.poseKey) ?: continue
+            val target = GestureTargetAction.fromKey(rule.actionKey) ?: continue
+            if (target == GestureTargetAction.DISABLED) continue
+
+            val matched = when (pose) {
+                CustomHandPose.ROCK_HORNS ->
+                    !thumbExt && indexExt && middleCurl && ringCurl && pinkyExt
+                CustomHandPose.FINGER_GUN ->
+                    thumbExt && indexExt && middleCurl && ringCurl && pinkyCurl && !isPinchPose && !isThumbsUpPose
+                CustomHandPose.SPIDERMAN_WEB ->
+                    thumbExt && indexExt && middleCurl && ringCurl && pinkyExt && !isPinchPose
+                CustomHandPose.RING_PINCH ->
+                    !isPinchPose && dist(thumbTip, ringTip) < pinchThreshold && indexExt && middleExt && pinkyExt
+                CustomHandPose.PINKY_PINCH ->
+                    !isPinchPose && dist(thumbTip, pinkyTip) < pinchThreshold && indexExt && middleExt && ringExt
+                CustomHandPose.PINKY_UP ->
+                    thumbCurl && indexCurl && middleCurl && ringCurl && pinkyExt
+            }
+
+            val isPinchKind = pose == CustomHandPose.RING_PINCH || pose == CustomHandPose.PINKY_PINCH
+            if (matched) {
+                swipeSamples.clear()
+                if (isPinchKind) {
+                    val count = (customPinchCounts[rule.id] ?: 0) + 1
+                    customPinchCounts[rule.id] = count
+                    if (count >= 2) {
+                        return TouchlessGestureAction.CustomMappedAction(
+                            label = rule.name.ifBlank { pose.title },
+                            targetAction = target,
+                            payload = rule.payload,
+                            cursorX = smoothCursorX,
+                            cursorY = smoothCursorY
+                        )
+                    }
+                } else {
+                    val start = customHoldStartMs[rule.id] ?: -1L
+                    if (start < 0L) {
+                        customHoldStartMs[rule.id] = nowMs
+                    } else if (nowMs - start >= rule.holdMs.coerceIn(200L, 2500L)) {
+                        return TouchlessGestureAction.CustomMappedAction(
+                            label = rule.name.ifBlank { pose.title },
+                            targetAction = target,
+                            payload = rule.payload,
+                            cursorX = smoothCursorX,
+                            cursorY = smoothCursorY
+                        )
+                    }
+                }
+            } else {
+                customHoldStartMs[rule.id] = -1L
+                customPinchCounts[rule.id] = 0
+            }
+        }
+        return null
     }
 
     private fun detectHandWave(x: Float, nowMs: Long): Boolean {
@@ -511,6 +732,8 @@ class HandGestureStateMachine(
         if (active != "SHAKA") shakaStartMs = -1L
         if (active != "PINCH") pinchConfirmCount = 0
         if (active != "MIDDLE_PINCH") middlePinchConfirmCount = 0
+        customHoldStartMs.keys.forEach { customHoldStartMs[it] = -1L }
+        customPinchCounts.keys.forEach { customPinchCounts[it] = 0 }
     }
 
     private fun resetTransientHolds() {
@@ -523,6 +746,8 @@ class HandGestureStateMachine(
         shakaStartMs = -1L
         pinchConfirmCount = 0
         middlePinchConfirmCount = 0
+        customHoldStartMs.clear()
+        customPinchCounts.clear()
         swipeSamples.clear()
     }
 
@@ -594,6 +819,10 @@ class HandGestureAnalyzer(
     private val isFrontCamera: Boolean = true,
     wakePreset: GestureWakePreset = GestureWakePreset.OPEN_PALM,
     wakeWordRequired: Boolean = false,
+    cursorSensitivity: Float = 1.25f,
+    cursorSmoothing: Float = 0.55f,
+    gestureOverrides: Map<String, GestureOverrideEntry> = emptyMap(),
+    customRules: List<CustomGestureRule> = emptyList(),
     private val onHandPresenceChanged: (Boolean) -> Unit,
     private val onCursorUpdated: (Float, Float, Boolean) -> Unit = { _, _, _ -> },
     private val onGestureTriggered: (TouchlessGestureAction) -> Unit,
@@ -602,7 +831,11 @@ class HandGestureAnalyzer(
 
     private val stateMachine = HandGestureStateMachine(
         wakePreset = wakePreset,
-        wakeWordRequired = wakeWordRequired
+        wakeWordRequired = wakeWordRequired,
+        cursorSensitivity = cursorSensitivity,
+        cursorSmoothing = cursorSmoothing,
+        gestureOverrides = gestureOverrides,
+        customRules = customRules
     )
     private val isClosed = AtomicBoolean(false)
     private var handLandmarker: HandLandmarker? = null
@@ -622,6 +855,16 @@ class HandGestureAnalyzer(
 
     fun updateWakeSettings(presetKey: String, required: Boolean) {
         stateMachine.updateWakeConfig(GestureWakePreset.fromKey(presetKey), required)
+    }
+
+    fun updateTuning(
+        cursorSensitivity: Float,
+        cursorSmoothing: Float,
+        overrides: Map<String, GestureOverrideEntry>,
+        customRules: List<CustomGestureRule>
+    ) {
+        stateMachine.updateCursorTuning(cursorSensitivity, cursorSmoothing)
+        stateMachine.updateCustomizations(overrides, customRules)
     }
 
     fun isWakeUnlockedNow(): Boolean = stateMachine.isWakeUnlocked(SystemClock.uptimeMillis())
@@ -660,7 +903,7 @@ class HandGestureAnalyzer(
             val landmarker = handLandmarker ?: return
 
             val now = SystemClock.uptimeMillis()
-            // Throttle frame inference (~11 FPS) to minimize battery & CPU load
+            // ~24 FPS inference for crisp, responsive cursor tracking while keeping low 320x240 frame size
             if (now - lastProcessedFrameMs < MIN_FRAME_INTERVAL_MS) return
             lastProcessedFrameMs = now
 
@@ -693,7 +936,7 @@ class HandGestureAnalyzer(
             LandmarkPoint(x = mirroredX, y = lm.y(), z = lm.z())
         }
         val nowMs = SystemClock.uptimeMillis()
-        val pointer = stateMachine.computePointerNorm(firstHand)
+        val pointer = stateMachine.computePointerNorm(firstHand, nowMs)
         if (pointer != null) {
             onCursorUpdated(pointer.first, pointer.second, pointer.third)
         }
@@ -739,6 +982,6 @@ class HandGestureAnalyzer(
     companion object {
         private const val TAG = "HandGestureAnalyzer"
         const val MODEL_ASSET_PATH = "hand_landmarker.task"
-        private const val MIN_FRAME_INTERVAL_MS = 85L
+        private const val MIN_FRAME_INTERVAL_MS = 42L
     }
 }

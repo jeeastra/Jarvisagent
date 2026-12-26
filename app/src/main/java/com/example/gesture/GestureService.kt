@@ -49,6 +49,18 @@ class GestureService : LifecycleService() {
     @Volatile
     private var currentWakeRequired: Boolean = false
 
+    @Volatile
+    private var currentCursorSensitivity: Float = 1.25f
+
+    @Volatile
+    private var currentCursorSmoothing: Float = 0.55f
+
+    @Volatile
+    private var currentOverrides: Map<String, GestureOverrideEntry> = emptyMap()
+
+    @Volatile
+    private var currentCustomRules: List<CustomGestureRule> = emptyList()
+
     override fun onCreate() {
         super.onCreate()
         isRunning = true
@@ -63,7 +75,18 @@ class GestureService : LifecycleService() {
             configStore.configFlow.collectLatest { cfg ->
                 currentWakePresetKey = cfg.gestureWakeWord
                 currentWakeRequired = cfg.gestureWakeRequired
+                currentCursorSensitivity = cfg.gestureCursorSensitivity
+                currentCursorSmoothing = cfg.gestureCursorSmoothing
+                currentOverrides = GestureCustomizationCodec.decodeOverrides(cfg.gestureOverridesRaw)
+                currentCustomRules = GestureCustomizationCodec.decodeCustomRules(cfg.customGesturesRaw)
+
                 analyzer?.updateWakeSettings(cfg.gestureWakeWord, cfg.gestureWakeRequired)
+                analyzer?.updateTuning(
+                    cursorSensitivity = currentCursorSensitivity,
+                    cursorSmoothing = currentCursorSmoothing,
+                    overrides = currentOverrides,
+                    customRules = currentCustomRules
+                )
                 val unlocked = analyzer?.isWakeUnlockedNow() ?: !cfg.gestureWakeRequired
                 val wakeLabel = GestureWakePreset.fromKey(cfg.gestureWakeWord).label
                 OrbStateBus.setGestureModeStatus(
@@ -80,6 +103,7 @@ class GestureService : LifecycleService() {
             context = this,
             onWakeAssistant = { onWakeAssistantRequested?.invoke() },
             onStopSpeechAndMute = { onStopAndMuteRequested?.invoke() },
+            onRunCommand = { cmd -> onCustomCommandRequested?.invoke(cmd) },
             onGestureFeedback = { feedback ->
                 val cur = OrbStateBus.state.value
                 val unlocked = analyzer?.isWakeUnlockedNow() ?: !currentWakeRequired
@@ -176,6 +200,10 @@ class GestureService : LifecycleService() {
                     isFrontCamera = isFront,
                     wakePreset = GestureWakePreset.fromKey(currentWakePresetKey),
                     wakeWordRequired = currentWakeRequired,
+                    cursorSensitivity = currentCursorSensitivity,
+                    cursorSmoothing = currentCursorSmoothing,
+                    gestureOverrides = currentOverrides,
+                    customRules = currentCustomRules,
                     onHandPresenceChanged = { detected ->
                         val unlocked = analyzer?.isWakeUnlockedNow() ?: !currentWakeRequired
                         OrbStateBus.setGestureModeStatus(
@@ -296,6 +324,7 @@ class GestureService : LifecycleService() {
 
         var onWakeAssistantRequested: (() -> Unit)? = null
         var onStopAndMuteRequested: (() -> Unit)? = null
+        var onCustomCommandRequested: ((String) -> Unit)? = null
         var onStatusMessage: ((String) -> Unit)? = null
 
         fun start(context: Context) {

@@ -365,6 +365,14 @@ fun SettingsScreen(
                                 )
                             }
 
+                            if (config.gestureCursorEnabled) {
+                                GestureCursorTuningControls(
+                                    config = config,
+                                    onSensitivityChange = { viewModel.setGestureCursorSensitivity(it) },
+                                    onSmoothingChange = { viewModel.setGestureCursorSmoothing(it) }
+                                )
+                            }
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -402,6 +410,19 @@ fun SettingsScreen(
                                 }
                             }
                         }
+                    }
+
+                    item {
+                        GestureCustomizationCards(
+                            config = config,
+                            onUpdateBuiltIn = { slot, target, payload ->
+                                viewModel.updateBuiltInGestureAction(slot, target, payload)
+                            },
+                            onResetBuiltIns = { viewModel.resetBuiltInGestureOverrides() },
+                            onUpsertCustom = { rule -> viewModel.upsertCustomGestureRule(rule) },
+                            onToggleCustom = { id, enabled -> viewModel.toggleCustomGestureRule(id, enabled) },
+                            onDeleteCustom = { id -> viewModel.deleteCustomGestureRule(id) }
+                        )
                     }
 
                     item {

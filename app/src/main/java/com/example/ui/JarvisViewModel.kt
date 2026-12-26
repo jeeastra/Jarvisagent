@@ -296,6 +296,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
+        GestureService.onCustomCommandRequested = { cmd ->
+            viewModelScope.launch(Dispatchers.Main) {
+                if (cmd.isNotBlank()) handleUserInput(cmd)
+            }
+        }
         GestureService.onStatusMessage = { msg ->
             viewModelScope.launch {
                 dao.insertActivityLog(ActivityLogEntity(category = "GESTURE", emoji = "", summary = msg))
@@ -410,13 +415,96 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun setGestureCursorSensitivity(sensitivity: Float) {
+        viewModelScope.launch {
+            configStore.updateConfig {
+                it.copy(gestureCursorSensitivity = sensitivity.coerceIn(0.75f, 1.85f))
+            }
+        }
+    }
+
+    fun setGestureCursorSmoothing(smoothing: Float) {
+        viewModelScope.launch {
+            configStore.updateConfig {
+                it.copy(gestureCursorSmoothing = smoothing.coerceIn(0.15f, 0.90f))
+            }
+        }
+    }
+
+    fun updateBuiltInGestureAction(
+        slot: com.example.gesture.GesturePoseSlot,
+        targetAction: com.example.gesture.GestureTargetAction,
+        payload: String = ""
+    ) {
+        viewModelScope.launch {
+            configStore.updateConfig { cfg ->
+                val map = com.example.gesture.GestureCustomizationCodec.decodeOverrides(cfg.gestureOverridesRaw).toMutableMap()
+                if (targetAction == slot.defaultAction && payload.isBlank()) {
+                    map.remove(slot.key)
+                } else {
+                    map[slot.key] = com.example.gesture.GestureOverrideEntry(
+                        slotKey = slot.key,
+                        actionKey = targetAction.key,
+                        payload = payload.trim()
+                    )
+                }
+                cfg.copy(gestureOverridesRaw = com.example.gesture.GestureCustomizationCodec.encodeOverrides(map))
+            }
+        }
+    }
+
+    fun resetBuiltInGestureOverrides() {
+        viewModelScope.launch {
+            configStore.updateConfig { it.copy(gestureOverridesRaw = "") }
+        }
+    }
+
+    fun upsertCustomGestureRule(rule: com.example.gesture.CustomGestureRule) {
+        viewModelScope.launch {
+            configStore.updateConfig { cfg ->
+                val list = com.example.gesture.GestureCustomizationCodec.decodeCustomRules(cfg.customGesturesRaw).toMutableList()
+                val idx = list.indexOfFirst { it.id == rule.id }
+                if (idx >= 0) {
+                    list[idx] = rule
+                } else {
+                    list.add(rule)
+                }
+                cfg.copy(customGesturesRaw = com.example.gesture.GestureCustomizationCodec.encodeCustomRules(list))
+            }
+        }
+    }
+
+    fun toggleCustomGestureRule(ruleId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            configStore.updateConfig { cfg ->
+                val list = com.example.gesture.GestureCustomizationCodec.decodeCustomRules(cfg.customGesturesRaw).map {
+                    if (it.id == ruleId) it.copy(enabled = enabled) else it
+                }
+                cfg.copy(customGesturesRaw = com.example.gesture.GestureCustomizationCodec.encodeCustomRules(list))
+            }
+        }
+    }
+
+    fun deleteCustomGestureRule(ruleId: String) {
+        viewModelScope.launch {
+            configStore.updateConfig { cfg ->
+                val list = com.example.gesture.GestureCustomizationCodec.decodeCustomRules(cfg.customGesturesRaw)
+                    .filterNot { it.id == ruleId }
+                cfg.copy(customGesturesRaw = com.example.gesture.GestureCustomizationCodec.encodeCustomRules(list))
+            }
+        }
+    }
+
     fun openGestureTutorialPdf(shareOnly: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO) {
             _gestureTutorialStatus.value = "Generating Gesture Tutorial PDF..."
+            val cfg = config.value
+            val overrides = com.example.gesture.GestureCustomizationCodec.decodeOverrides(cfg.gestureOverridesRaw)
+            val customRules = com.example.gesture.GestureCustomizationCodec.decodeCustomRules(cfg.customGesturesRaw)
             val result = if (shareOnly) {
-                com.example.gesture.GestureTutorialPdfGenerator.shareTutorialPdf(ctx)
+                com.example.gesture.GestureTutorialPdfGenerator.shareTutorialPdf(ctx, overrides, customRules)
             } else {
-                com.example.gesture.GestureTutorialPdfGenerator.openTutorialPdf(ctx)
+                com.example.gesture.GestureTutorialPdfGenerator.openTutorialPdf(ctx, overrides, customRules)
             }
             result.onSuccess { file ->
                 _gestureTutorialStatus.value = if (shareOnly) {

@@ -48,7 +48,11 @@ object GestureTutorialPdfGenerator {
         GestureSpec("VOL-", "Shaka (Thumb + Pinky)", "Extend Thumb & Pinky only", "Lower Media Volume step", "0.6s hold")
     )
 
-    fun generateTutorialPdf(context: Context): File {
+    fun generateTutorialPdf(
+        context: Context,
+        overrides: Map<String, GestureOverrideEntry> = emptyMap(),
+        customRules: List<CustomGestureRule> = emptyList()
+    ): File {
         val outFile = File(context.filesDir, FILE_NAME)
         val doc = PdfDocument()
         try {
@@ -56,8 +60,9 @@ object GestureTutorialPdfGenerator {
             drawPageOne(page1.canvas)
             doc.finishPage(page1)
 
+            val mergedSpecs = buildMergedGestureList(overrides, customRules)
             val page2 = doc.startPage(PdfDocument.PageInfo.Builder(PAGE_W, PAGE_H, 2).create())
-            drawPageTwo(page2.canvas)
+            drawPageTwo(page2.canvas, mergedSpecs)
             doc.finishPage(page2)
 
             FileOutputStream(outFile).use { fos ->
@@ -70,8 +75,50 @@ object GestureTutorialPdfGenerator {
         return outFile
     }
 
-    fun openTutorialPdf(context: Context): Result<File> = runCatching {
-        val pdfFile = generateTutorialPdf(context)
+    private fun buildMergedGestureList(
+        overrides: Map<String, GestureOverrideEntry>,
+        customRules: List<CustomGestureRule>
+    ): List<GestureSpec> {
+        val base = FULL_GESTURE_LIST.map { spec ->
+            val slot = when (spec.badge) {
+                "TAP" -> GesturePoseSlot.PINCH_INDEX
+                "HOLD" -> GesturePoseSlot.PINCH_MIDDLE
+                "HOME" -> GesturePoseSlot.CLOSED_FIST
+                "NOTIF" -> GesturePoseSlot.PEACE_TWO
+                "QS" -> GesturePoseSlot.THREE_FINGERS
+                "SHOT" -> GesturePoseSlot.FOUR_FINGERS
+                "VOL+" -> GesturePoseSlot.THUMBS_UP
+                "VOL-" -> GesturePoseSlot.SHAKA
+                else -> null
+            }
+            val ov = slot?.let { overrides[it.key] }
+            val target = ov?.let { GestureTargetAction.fromKey(it.actionKey) }
+            if (ov != null && target != null) {
+                spec.copy(phoneAction = GestureCustomizationCodec.formatActionSummary(target, ov.payload))
+            } else {
+                spec
+            }
+        }
+        val extra = customRules.filter { it.enabled }.take(4).mapNotNull { rule ->
+            val pose = CustomHandPose.fromKey(rule.poseKey) ?: return@mapNotNull null
+            val target = GestureTargetAction.fromKey(rule.actionKey) ?: return@mapNotNull null
+            GestureSpec(
+                badge = "USER",
+                gestureName = rule.name.ifBlank { pose.title },
+                poseRule = pose.guide,
+                phoneAction = GestureCustomizationCodec.formatActionSummary(target, rule.payload),
+                timing = "${rule.holdMs}ms"
+            )
+        }
+        return base + extra
+    }
+
+    fun openTutorialPdf(
+        context: Context,
+        overrides: Map<String, GestureOverrideEntry> = emptyMap(),
+        customRules: List<CustomGestureRule> = emptyList()
+    ): Result<File> = runCatching {
+        val pdfFile = generateTutorialPdf(context, overrides, customRules)
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", pdfFile)
         val viewIntent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/pdf")
@@ -88,8 +135,12 @@ object GestureTutorialPdfGenerator {
         pdfFile
     }
 
-    fun shareTutorialPdf(context: Context): Result<File> = runCatching {
-        val pdfFile = generateTutorialPdf(context)
+    fun shareTutorialPdf(
+        context: Context,
+        overrides: Map<String, GestureOverrideEntry> = emptyMap(),
+        customRules: List<CustomGestureRule> = emptyList()
+    ): Result<File> = runCatching {
+        val pdfFile = generateTutorialPdf(context, overrides, customRules)
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", pdfFile)
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
             type = "application/pdf"
@@ -251,7 +302,7 @@ object GestureTutorialPdfGenerator {
         c.drawText("Tip: Turn off 'Gesture Wake Word Guard' in Settings for always-on instant gestures without unlocking.", 36f, PAGE_H - 36f, smallMuted)
     }
 
-    private fun drawPageTwo(c: Canvas) {
+    private fun drawPageTwo(c: Canvas, specs: List<GestureSpec>) {
         c.drawColor(Color.WHITE)
 
         val headerBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#0B1220") }
@@ -309,26 +360,26 @@ object GestureTutorialPdfGenerator {
         c.drawText("TIMING", 502f, y + 17f, colHeaderPaint)
         y += 32f
 
-        val rowH = 52f
-        FULL_GESTURE_LIST.forEachIndexed { idx, spec ->
+        val rowH = if (specs.size > 12) 44f else 52f
+        specs.take(15).forEachIndexed { idx, spec ->
             val r = RectF(32f, y, PAGE_W - 32f, y + rowH)
             if (idx % 2 == 0) {
                 c.drawRoundRect(r, 6f, 6f, rowEven)
             }
             c.drawRoundRect(r, 6f, 6f, borderPaint)
 
-            val pill = RectF(38f, y + 14f, 88f, y + 36f)
+            val pill = RectF(38f, y + 12f, 88f, y + 32f)
             c.drawRoundRect(pill, 6f, 6f, badgeBg)
-            c.drawText(spec.badge, pill.centerX(), y + 28f, badgeText)
+            c.drawText(spec.badge, pill.centerX(), y + 25f, badgeText)
 
-            c.drawText(spec.gestureName, 96f, y + 22f, cellBold)
-            c.drawText(spec.timing, 502f, y + 24f, cellBold)
+            c.drawText(spec.gestureName.take(22), 96f, y + 20f, cellBold)
+            c.drawText(spec.timing, 502f, y + 22f, cellBold)
 
-            c.drawText(spec.poseRule, 226f, y + 19f, cellText)
-            c.drawText("-> " + spec.phoneAction, 226f, y + 36f, cellBold.apply { color = Color.parseColor("#0F766E") })
+            c.drawText(spec.poseRule.take(46), 226f, y + 17f, cellText)
+            c.drawText("-> " + spec.phoneAction.take(46), 226f, y + 33f, cellBold.apply { color = Color.parseColor("#0F766E") })
             cellBold.color = Color.parseColor("#0F172A")
 
-            y += rowH + 5f
+            y += rowH + 4f
         }
 
         // Bottom Safety Note

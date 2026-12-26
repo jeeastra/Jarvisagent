@@ -883,6 +883,84 @@ class JarvisCoreUnitTest {
         assertEquals("global", com.example.automation.PhoneAgentLoop.normalizeAgentAction("GLOBAL"))
         assertEquals("scroll", com.example.automation.PhoneAgentLoop.normalizeAgentAction("SCROLL"))
     }
+
+    @Test
+    fun customGestures_codecOverrideAndCursorSensitivity_workReliably() {
+        val overrides = mapOf(
+            com.example.gesture.GesturePoseSlot.PEACE_TWO.key to com.example.gesture.GestureOverrideEntry(
+                slotKey = com.example.gesture.GesturePoseSlot.PEACE_TWO.key,
+                actionKey = com.example.gesture.GestureTargetAction.OPEN_APP.key,
+                payload = "WhatsApp"
+            ),
+            com.example.gesture.GesturePoseSlot.SHAKA.key to com.example.gesture.GestureOverrideEntry(
+                slotKey = com.example.gesture.GesturePoseSlot.SHAKA.key,
+                actionKey = com.example.gesture.GestureTargetAction.DISABLED.key
+            )
+        )
+        val encodedOv = com.example.gesture.GestureCustomizationCodec.encodeOverrides(overrides)
+        val decodedOv = com.example.gesture.GestureCustomizationCodec.decodeOverrides(encodedOv)
+        assertEquals(2, decodedOv.size)
+        assertEquals("WhatsApp", decodedOv[com.example.gesture.GesturePoseSlot.PEACE_TWO.key]?.payload)
+
+        val customRules = listOf(
+            com.example.gesture.CustomGestureRule(
+                id = "cg_rock",
+                name = "Next Song Rock",
+                poseKey = com.example.gesture.CustomHandPose.ROCK_HORNS.key,
+                actionKey = com.example.gesture.GestureTargetAction.MEDIA_NEXT.key,
+                holdMs = 500L,
+                enabled = true
+            )
+        )
+        val encodedRules = com.example.gesture.GestureCustomizationCodec.encodeCustomRules(customRules)
+        val decodedRules = com.example.gesture.GestureCustomizationCodec.decodeCustomRules(encodedRules)
+        assertEquals(1, decodedRules.size)
+        assertEquals("Next Song Rock", decodedRules.first().name)
+
+        val sm = com.example.gesture.HandGestureStateMachine(
+            cursorSensitivity = 1.4f,
+            cursorSmoothing = 0.55f,
+            gestureOverrides = decodedOv,
+            customRules = decodedRules
+        )
+
+        // Sensitivity scales comfortable 0.80f camera coordinate closer to screen edge (> 0.88f)
+        val edgePoint = syntheticPointingLandmarks(indexTipX = 0.80f, indexTipY = 0.25f)
+        val ptr = sm.computePointerNorm(edgePoint, nowMs = 50L)
+        assertNotNull(ptr)
+        assertTrue(ptr!!.first > 0.88f)
+
+        // Overridden Peace Sign launches OPEN_APP("WhatsApp")
+        val peace = syntheticPeaceLandmarks()
+        assertEquals(null, sm.processLandmarks(peace, 100L).second)
+        val peaceTriggered = sm.processLandmarks(peace, 800L).second
+        assertTrue(peaceTriggered is com.example.gesture.TouchlessGestureAction.CustomMappedAction)
+        val mapped = peaceTriggered as com.example.gesture.TouchlessGestureAction.CustomMappedAction
+        assertEquals(com.example.gesture.GestureTargetAction.OPEN_APP, mapped.targetAction)
+        assertEquals("WhatsApp", mapped.payload)
+
+        // Disabled Shaka does not trigger even after hold duration
+        val shaka = syntheticShakaLandmarks()
+        assertEquals(null, sm.processLandmarks(shaka, 2500L).second)
+        assertEquals(null, sm.processLandmarks(shaka, 3300L).second)
+
+        // Custom Rock Horns pose (Index + Pinky extended, thumb/middle/ring curled) triggers MEDIA_NEXT
+        val rockHorns = syntheticClosedFistLandmarks().toMutableList().apply {
+            this[5] = com.example.gesture.LandmarkPoint(0.42f, 0.62f)
+            this[6] = com.example.gesture.LandmarkPoint(0.41f, 0.48f)
+            this[7] = com.example.gesture.LandmarkPoint(0.40f, 0.36f)
+            this[8] = com.example.gesture.LandmarkPoint(0.40f, 0.25f)
+            this[17] = com.example.gesture.LandmarkPoint(0.66f, 0.66f)
+            this[18] = com.example.gesture.LandmarkPoint(0.68f, 0.54f)
+            this[19] = com.example.gesture.LandmarkPoint(0.70f, 0.44f)
+            this[20] = com.example.gesture.LandmarkPoint(0.72f, 0.34f)
+        }
+        assertEquals(null, sm.processLandmarks(rockHorns, 4000L).second)
+        val rockTriggered = sm.processLandmarks(rockHorns, 4600L).second
+        assertTrue(rockTriggered is com.example.gesture.TouchlessGestureAction.CustomMappedAction)
+        assertEquals(
+            com.example.gesture.GestureTargetAction.MEDIA_NEXT,
+            (rockTriggered as com.example.gesture.TouchlessGestureAction.CustomMappedAction).targetAction
+        )
+    }
 }
-
-
